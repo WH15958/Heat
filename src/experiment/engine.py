@@ -116,6 +116,8 @@ class ExperimentEngine:
     def load_steps(self, steps: List[ExperimentStep], name: str = "", filename: str = "", metadata: dict = None):
         from src.experiment.actions import validate_turntable_step
         for step in steps:
+            if "hold_feed" in step.params and not getattr(self._executor, "supports_hold_feed", False):
+                raise ValueError("保温进液计划只能从测试自动化启动")
             validate_turntable_step(step)
         if any(s.wait.type == WaitType.MICROWAVE_MONITORED_HOLD and
                (not s.enabled or s.on_error != "stop") for s in steps):

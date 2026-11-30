@@ -780,3 +780,13 @@ WaitCondition.minimum_seconds默认0，仅微波到温等待可设为正整秒�
 GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进液clean_direction仍为CW。进入新实验草稿（含v1/v2/v3恢复、历史复用及沿用本次参数）统一将排液方向设为CCW，其他条件保留；不改写已保存批次/YAML，查看原批次仍恢复其方向。移除额外方向来源提示和恢复按钮。方向变更沿用请求键、确认及预充签名失效机制。
 
 模式切换/编辑时，requestAxes在自身computed内捕获未填或非法条件并返回null，requestKey随之为空，阻止预览/启动。不能只在外层requestKey捕获异常：Vue刷新依赖可能先执行内层computed，异常会绕过外层catch导致整块表单消失。测试覆盖真实响应式刷新及浏览器三模式切换、空值、列表/范围编辑。
+
+### 测试自动化接口
+
+`POST /api/test-automation/preview` 校验批次并返回组计划和预充步骤。`POST /api/test-automation/start` 共用批次启动互斥、设备占用和恢复检查。请求在引导参数基础上增加 `feed_order`（A、B、AB、BA、AB_parallel）、`feed_anchor`（before_heat 或 hold）和 `delays_minutes` 数组。新页面 AB/BA 固定使用 hold；before_heat 保留兼容旧顺序进液记录。AB_parallel 沿用原引导配方的 syringe_pair.dispense，两路完成后才升温，要求 before_heat 和间隔 `[0]`。单路未用剂量轴为 `[0]`，间隔为 `[0]`。保温内进液还需提供 `hot_feed_confirmed: true`。`GET /api/test-automation/current` 返回本模式当前或最近批次。运行控制和历史日志沿用批次编号。
+
+保温内第二路的 `hold_feed` 参数只用于测试批次内部计划。专用执行器在有效微波状态采样后下发进液，复用泵所有权与停止代次校验。微波监督、进液结果和保温截止时间分别检查。普通执行器载入带该标记的流程时报错。同步设备驱动与串口资源管理沿用现有实现。
+
+`GET /api/test-automation/feed-window` 接收第二路 `lane`、`volume`（mL）、`speed`（Hz）、`hold`（分钟）和 `margin`（秒），仅计算可选窗口。测试批次固定执行两泵初始化，按初始化后模式 0 的全行程步数、配置容量及驱动的取整方式换算行程。预览与启动按每组参数复核，`feed_margin_seconds` 默认为 5，计划元数据 `hold_feed_window` 保存估算与上限。
+
+测试自动化前端使用独立入口与七步页面，沿用引导式布局及公共条件、进度、图表工具。`GET /api/test-automation/batches` 仅列出本模式历史，详情和导出使用已有按批次编号读取接口。草稿键为 `heat.test-automation-draft.v1`；历史复用只复制参数、不带确认或预充资格。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。

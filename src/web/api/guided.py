@@ -121,10 +121,10 @@ async def preview(spec: guided.GuidedRequest):
 
 @router.get("/current")
 async def current():
-    live = [b for b in _batches.values() if b.state.value in ("running", "paused") or b.cleanup_pending]
+    live = [b for b in _batches.values() if (b.state.value in ("running", "paused") or b.cleanup_pending) and not hasattr(getattr(b, "spec", None), "feed_order")]
     if live:
         return live[-1].snapshot()
-    stored = records()
+    stored = [r for r in records() if not (r.get("request") or {}).get("feed_order")]
     if not stored:
         return {"state": "idle", "pause_pending": False}
     actionable = [r for r in stored if r.get("recovery_required")]
@@ -138,7 +138,8 @@ async def history():
     fields = ("batch_id", "experiment_name", "state", "created_at", "total_groups",
               "cleanup_required", "recovery_required", "persistence_status")
     return [{key: record.get(key) for key in fields}
-            for record in sorted(stored, key=lambda r: r["created_at"], reverse=True)]
+            for record in sorted(stored, key=lambda r: r["created_at"], reverse=True)
+            if not (record.get("request") or {}).get("feed_order")]
 
 
 @router.post("/start")
@@ -180,7 +181,7 @@ async def prime(spec: guided.GuidedRequest, request: Request):
         return await create_batch(spec, request, prime_only=True)
 
 
-async def create_batch(spec, request, *, prime_only):
+async def create_batch(spec, request, *, prime_only, batch_type=None):
     generation = control_generation()
     from src.web.api.microwave_program import require_recovered
     require_recovered()
@@ -192,7 +193,7 @@ async def create_batch(spec, request, *, prime_only):
     await require_fresh_turntables_idle(request, allow_startup_reset=True)
     check_control_generation(generation)
     try:
-        batch = await asyncio.to_thread(guided.GuidedBatch, request.app.state.device_manager, spec)
+        batch = await asyncio.to_thread(batch_type or guided.GuidedBatch, request.app.state.device_manager, spec)
         await guided.preflight(batch.dm, spec, before_initialization=True)
         await require_fresh_turntables_idle(request, allow_startup_reset=True)
         check_control_generation(generation)

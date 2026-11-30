@@ -334,6 +334,9 @@ class StepExecutor:
         """
         logger.info(f"Executing step: {step.id} ({step.type.value})")
         self._current_step = step
+        if "hold_feed" in step.params and not getattr(self, "supports_hold_feed", False):
+            self._last_error = "保温进液需要测试自动化执行器"
+            return False
         if step.type == ActionType.PUMP_START:
             self._pump_start_confirmed.discard((step.params.get("device_id"), step.params.get("channel")))
         if step.wait.type == WaitType.MICROWAVE_MONITORED_HOLD and (not step.enabled or step.on_error != "stop"):
@@ -956,7 +959,7 @@ class StepExecutor:
             return False
         return True
 
-    async def _monitored_hold(self, condition):
+    async def _monitored_hold(self, condition, on_sample=None):
         if (not condition.device_id or not _is_nonnegative_finite_number(condition.seconds)
                 or condition.seconds != round(condition.seconds)):
             self._last_error = "微波保护保温必须指定设备并使用非负整秒"
@@ -1050,6 +1053,8 @@ class StepExecutor:
                     previous_in_band = in_band
                 else:
                     remaining = condition.seconds - elapsed
+                if on_sample is not None and not on_sample(elapsed, remaining):
+                    return False
                 if not qualified and remaining <= 0:
                     return True
                 previous_sample = sampled

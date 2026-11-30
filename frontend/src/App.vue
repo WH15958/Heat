@@ -20,7 +20,7 @@ const navigation = [
   { path: '/campaigns', label: '智能实验', icon: 'campaign', caption: '探索与记录' },
   { path: '/history', label: '实验历史', icon: 'history', caption: '实验档案' },
 ]
-const currentPage = computed(() => route.path.startsWith('/experiment/batch') ? { label: '引导式实验', caption: '实验条件与固定流程' } : route.path === '/experiment/editor' ? { label: '实验编排', caption: '实验编排' } : navigation.find(item => item.path === route.path) || navigation[0]!)
+const currentPage = computed(() => route.path === '/experiment/test' ? { label: '测试自动化', caption: '分组进液与保温' } : route.path.startsWith('/experiment/batch') ? { label: '引导式实验', caption: '实验条件与固定流程' } : route.path === '/experiment/editor' ? { label: '实验编排', caption: '实验编排' } : navigation.find(item => item.path === route.path) || navigation[0]!)
 watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWith('/experiment')) experimentOpen.value = true })
 </script>
 
@@ -54,6 +54,7 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
             <div v-if="experimentOpen" id="experiment-navigation" class="experiment-subnav">
               <RouterLink to="/experiment/batch" :class="{active: route.path.startsWith('/experiment/batch')}" :aria-current="route.path.startsWith('/experiment/batch') ? 'page' : undefined">引导式</RouterLink>
               <RouterLink to="/experiment/editor" :class="{active: route.path === '/experiment/editor' || route.path === '/experiment'}" :aria-current="route.path === '/experiment/editor' ? 'page' : undefined">搭建式</RouterLink>
+              <RouterLink to="/experiment/test" active-class="active">测试自动化</RouterLink>
             </div>
           </template>
           <RouterLink v-else :to="item.path" :title="item.label" class="nav-item" :class="{ active: route.path === item.path }">

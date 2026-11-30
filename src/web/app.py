@@ -17,6 +17,7 @@ from src.web.api.valves import router as valves_router
 from src.web.api.turntables import router as turntables_router
 from src.web.api.experiments import router as experiments_router, shutdown as stop_experiments
 from src.web.api.guided import router as guided_router
+from src.web.api.flexible import router as flexible_router
 from src.web.api.microwave_program import router as microwave_program_router
 from src.web.api.ws import DeviceReadCoordinator, router as ws_router, data_push_loop
 from src.web.device_manager import DeviceManager
@@ -251,6 +252,7 @@ app.include_router(valves_router, prefix="/api")
 app.include_router(turntables_router, prefix="/api")
 app.include_router(experiments_router, prefix="/api")
 app.include_router(guided_router, prefix="/api")
+app.include_router(flexible_router, prefix="/api")
 app.include_router(microwave_program_router, prefix="/api")
 app.include_router(campaigns_router, prefix="/api")
 app.include_router(ws_router)

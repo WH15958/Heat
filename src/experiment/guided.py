@@ -120,7 +120,7 @@ class GuidedRequest(BaseModel):
                 raise ValueError("每项条件须包含 1–200 个数值")
             if len(values) != len(set(values)):
                 raise ValueError("同一条件不能重复数值；请使用重复次数")
-            if any(v <= 0 if index in (2, 3) else v < 0 for v in values):
+            if any(v < 0 or (v == 0 and index in (2, 3) and not self.inactive_volume(index)) for v in values):
                 raise ValueError("进样量须大于零，温度和时间不能为负")
             count *= len(values)
             if count > 200:
@@ -146,6 +146,12 @@ class GuidedRequest(BaseModel):
         if total + len(rows) * self.clean_volume * self.clean_cycles > self.waste_available_ml:
             raise ValueError("废液瓶可用容量不足以容纳预充及整批清洗废液")
         return self
+
+    def inactive_volume(self, index):
+        return False
+
+    def group_recipe(self, row, batch_id, index, config):
+        return recipe(row, self, batch_id, index)
 
     def rows(self):
         return [list(row) for row in itertools.product(*self.axes) for _ in range(self.repeats)]
@@ -340,7 +346,7 @@ def compile_plan(spec, batch_id="preview"):
         if ((code == 0 or 10 <= code <= 40) and pump.capacity_ml < 2.5
                 or code == 1 and pump.capacity_ml < 0.5):
             raise ValueError(f"{did} 初始化代码不适用于当前注射器容量")
-    recipes = [recipe(row, spec, batch_id, i) for i, row in enumerate(spec.rows())]
+    recipes = [spec.group_recipe(row, batch_id, i, config) for i, row in enumerate(spec.rows())]
     for data, location in zip(recipes, collection["bottle_locations"]):
         data["metadata"].update({key: value for key, value in location.items()
                                  if key in ("collection_ring", "ring_bottle_number")})
@@ -552,7 +558,8 @@ class GuidedBatch:
         if p and getattr(p, "activity", None):
             result["progress"]["activity"] = guided_activity(self.executor._activity_step, p.activity)
         if p:
-            labels = {"feed_both": "两路前驱体进料", "microwave_config": "设置微波反应温度",
+            labels = {"dispense_A": "A 路进液", "dispense_B": "B 路进液", "feed_interval": "等待第二路进液",
+                      "feed_both": "两路前驱体进料", "microwave_config": "设置微波反应温度",
                 "heat_both_stable": "等待两路温度稳定",
                 "microwave_start": "微波升温", "hold": "反应保温", "microwave_stop": "停止微波",
                 "cool_before_collection": "等待反应液满足设定降温条件",

@@ -1035,3 +1035,10 @@ wait:
 minimum_seconds必须为非负有限整秒，非零时只允许用于microwave_temperature_reached；minimum_seconds + seconds不得超过timeout。非零minimum_seconds或稳定seconds要求步骤启用且on_error为stop。从进入该等待（启动动作确认后）计满minimum_seconds才开始累计稳定时间；最短等待期间仍读取并监督微波状态，实际暂停扣时，停止可中断。引导式待暂停沿用反应完成后再暂停的规则。旧YAML省略该字段按0解释。
 
 引导metadata的guided_parameters在恒速率下追加第七项升温分钟数，前六项不变；新增microwave_mode及microwave_ramp_seconds供追踪。手动功率下第七项是功率百分比（0–100整数），同时记录microwave_power_percent；升温时间与功率由microwave_mode区分，自动功率仍为六项。手动功率生成microwave.configure_manual，五槽heating_power_percent和holding_power_percent均取该组功率，holding_deviation为0；随后microwave.start明确mode: manual_power，到温等待minimum_seconds为0、稳定15秒后正式保温。新建引导排液方向默认CCW，预充、产物、清洗排液均使用同一显式方向；历史YAML不改写。
+
+
+### 测试自动化的内部计划与追踪字段
+
+`/experiment/test` 生成的计划在 metadata 中保存 `automation: test`、`feed_order`（A、B、AB、BA 或 AB_parallel）、`feed_anchor`（hold 或兼容旧记录的 before_heat）及 `delay_seconds`。`guided_parameters` 保持原引导式的六项或七项定义，不把等待时间混入升温时间或功率。`condition_id` 标识条件组合（含进液等待时间），相同条件的重复实验共用 condition_id，sample_index 与 sample_id 仍逐组独立。
+
+保温内进液的 `hold` 步骤使用内部 `params.hold_feed` 保存 `delay_seconds` 和第二路 `feed`（device_id、volume、unit、speed、timeout）；metadata.hold_feed_window 保存 `motion_seconds`、`margin_seconds`、`latest_seconds`。此参数只由测试自动化专用执行器处理，普通 YAML 引擎拒绝加载或执行，不能把导出的计划直接放到搭建式启动。最晚时刻是基于初始化模式 0、配置容量和步频的估算；成功仍须在本组保温截止前确认泵已完成，进液不延长总保温。AB_parallel 使用现有 syringe_pair.dispense，双泵完成后才开始微波升温，不带 hold_feed。
