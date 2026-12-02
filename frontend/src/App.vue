@@ -54,7 +54,7 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
             <div v-if="experimentOpen" id="experiment-navigation" class="experiment-subnav">
               <RouterLink to="/experiment/batch" :class="{active: route.path.startsWith('/experiment/batch')}" :aria-current="route.path.startsWith('/experiment/batch') ? 'page' : undefined">引导式</RouterLink>
               <RouterLink to="/experiment/editor" :class="{active: route.path === '/experiment/editor' || route.path === '/experiment'}" :aria-current="route.path === '/experiment/editor' ? 'page' : undefined">搭建式</RouterLink>
-              <RouterLink to="/experiment/test" active-class="active">测试自动化</RouterLink>
+              <RouterLink to="/experiment/test" active-class="active">引导式（进化版）</RouterLink>
             </div>
           </template>
           <RouterLink v-else :to="item.path" :title="item.label" class="nav-item" :class="{ active: route.path === item.path }">
