@@ -127,8 +127,8 @@ def _serial_binding_validate(self: SerialBindingConfig) -> List[str]:
         errors.append(f"USB VID 无效: {self.vid}，必须是整数")
     if self.pid is not None and not _is_strict_int(self.pid):
         errors.append(f"USB PID 无效: {self.pid}，必须是整数")
-    if self.mode not in ["fixed_port", "fingerprint"]:
-        errors.append(f"绑定模式无效: {self.mode}，支持 fixed_port, fingerprint")
+    if self.mode not in ["fixed_port", "fingerprint", "unbound"]:
+        errors.append(f"绑定模式无效: {self.mode}，支持 fixed_port, fingerprint, unbound")
     if self.mode == "fingerprint":
         has_serial = bool(self.serial_number)
         has_location = bool(self.location)

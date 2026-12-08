@@ -100,15 +100,15 @@ def guided_activity(step, observation):
     if sid.startswith("prime_"):
         activity["stage"] = "preparation"
         if sid.startswith("prime_initialize_"):
-            activity.update(title="初始化注射泵 " + ("A" if sid.endswith("1") else "B"), description="正在移动活塞并切换泵阀，等待初始化完成。")
+            activity.update(title="初始化注射泵 " + "ABCD"[int(sid.split("_")[-1])-1], description="正在移动活塞并切换泵阀，等待初始化完成。")
         elif sid == "prime_heat_duration":
-            activity.update(title="前驱体保温脱气", description="两路已到温，按设定时长保温脱气；等待结束后开始预充。")
+            activity.update(title="前驱体保温脱气", description="参与端已到温，按设定时长保温脱气；等待结束后开始预充。")
         elif sid == "prime_heat_both_reached":
-            activity.update(title="等待前驱体到温", description="两路实测温度均达到或超过各自目标后，立即开始保温脱气计时。")
+            activity.update(title="等待前驱体到温", description="参与端实测温度均达到或超过各自目标后，立即开始保温脱气计时。")
         elif sid == "prime_heat_both_stable":
-            activity.update(title="等待前驱体稳定到温", description=f"两路同时在目标 ±{step.wait.tolerance:g}℃ 内连续 {step.wait.seconds:g} 秒后，开始计算脱气等待时间。")
+            activity.update(title="等待前驱体稳定到温", description=f"参与端同时在目标 ±{step.wait.tolerance:g}℃ 内连续 {step.wait.seconds:g} 秒后，开始计算脱气等待时间。")
         elif sid.startswith("prime_heat_"):
-            activity.update(title="启动前驱体加热" if sid.endswith("start") else "设置前驱体目标温度", description="按第一组条件准备两路加热，到温后计时脱气。")
+            activity.update(title="启动前驱体加热" if sid.endswith("start") else "设置前驱体目标温度", description="按第一组条件准备参与端加热，到温后计时脱气。")
         elif sid in ("prime_temperature", "prime_recheck_temperature"):
             activity.update(title="检查反应液温度", description=f"等待{cooling_condition}，满足后继续本批准备。")
         elif sid == "prime_waste_route":
@@ -117,15 +117,16 @@ def guided_activity(step, observation):
             activity.update(title="停止预充排液" if sid.endswith("stop") else "正在排出预充液", description="通道四经 NC 排废；设定时长结束后仍需设备确认完成。")
         else:
             parts = sid.split("_")
-            if len(parts) == 4 and parts[1] in ("1", "2"):
-                activity.update(title=f"注射泵 {'A' if parts[1]=='1' else 'B'} · 第 {parts[2]} 次预充", description="正在吸取前驱体，等待泵完成。" if parts[3] == "aspirate" else "正在排出前驱体，等待泵完成。")
+            if len(parts) == 4 and parts[1] in ("1", "2", "3", "4"):
+                activity.update(title=f"注射泵 {'ABCD'[int(parts[1])-1]} · 第 {parts[2]} 次预充", description="正在吸取前驱体，等待泵完成。" if parts[3] == "aspirate" else "正在排出前驱体，等待泵完成。")
     elif sid.startswith("heat_"):
-        activity.update(stage="stabilizing", title="等待前驱体稳定到温" if sid == "heat_both_stable" else "调整前驱体加热", description="按本组目标温度检查 A/B；两路稳定到温后允许吸液与进料。")
+        activity.update(stage="stabilizing", title="等待前驱体稳定到温" if sid == "heat_both_stable" else "调整前驱体加热", description="各参与端稳定到达本组目标温度后吸液与进料。")
     elif sid.startswith("aspirate_") or sid == "feed_both":
-        activity.update(stage="feeding", title="两路前驱体正在进料" if sid == "feed_both" else "注射泵正在吸液", description="并行下发两泵进料、各自完成；两路均完成后才启动微波。" if sid == "feed_both" else "按本组设定剂量吸液，等待注射泵完成。")
+        activity.update(stage="feeding", title="初始端正在进料" if sid == "feed_both" else "注射泵正在吸液", description="初始端全部完成进料后启动微波。" if sid == "feed_both" else "按本组设定剂量吸液，等待注射泵完成。")
         if sid == "feed_both":
-            activity["device_ids"] = [feed["device_id"] for feed in params["feeds"]]
-            activity["feeds"] = [{key: feed[key] for key in ("device_id", "volume", "unit")} for feed in params["feeds"]]
+            feeds = params.get("feeds", [params])
+            activity["device_ids"] = [feed["device_id"] for feed in feeds]
+            activity["feeds"] = [{key: feed[key] for key in ("device_id", "volume", "unit")} for feed in feeds]
     elif sid.startswith("microwave_") or sid == "hold":
         activity.update(stage="reaction", title={"hold": "微波反应保温", "microwave_start": "等待微波反应液升温", "microwave_stop": "正在停止微波", "microwave_config": "设置微波反应条件"}.get(sid, "微波反应"), description="物料到温后计时保温，结束后确认停止微波。前驱体加热器持续保温。")
         if sid == "hold" and observation.get("qualified_seconds") is not None:

@@ -287,7 +287,8 @@ def test_experiment_owner_blocks_manual_commands_but_not_stop(pump):
 
 def test_placeholder_and_configuration():
     configs = ConfigManager().load().syringe_pumps
-    assert len(configs) == 2
+    assert {c.device_id for c in configs} == {f'syringe_pump{i}' for i in range(1, 5)}
+    assert all(c.connection.binding.mode == 'unbound' for c in configs if c.device_id in ('syringe_pump3', 'syringe_pump4'))
     # A placeholder is an isolated configuration, not the lab's second pump.
     c = SyringeController(SyringePumpConfig(device_id='placeholder'))
     with pytest.raises(ValueError): c.connect()

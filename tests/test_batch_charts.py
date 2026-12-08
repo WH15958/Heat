@@ -44,3 +44,19 @@ def test_running_batch_not_cached_and_identity_change_rebuilds(tmp_path):
     with patch("src.experiment.batch_charts.get_experiment_run", side_effect=lambda rid: dict(run_id=rid)) as load:
         assert len(saved_charts(record, tmp_path)["models"]) == 2
         assert load.call_count == 2
+
+
+def test_old_four_feed_chart_cache_rebuilds_with_reaction_target(tmp_path):
+    record = dict(batch_id='guided_multi', state='completed', groups=[dict(index=1, run_id='r', state='completed')])
+    run = dict(run_id='r', metadata=dict(batch_id='guided_multi', lane_conditions={k:{} for k in 'ABCD'},
+               guided_parameters=[30,30,30,30,0.1,0.2,0.3,0.4,100,10]))
+    path = tmp_path / 'charts/guided_multi.json'
+    with patch('src.experiment.batch_charts.get_experiment_run', return_value=run) as load:
+        old = saved_charts(record, tmp_path)
+        old['version'] = 1
+        old['models'][0]['target'] = 0.1
+        path.write_text(json.dumps(old), encoding='utf-8')
+        restored = saved_charts(record, tmp_path)
+        assert load.call_count == 2
+    assert restored['models'][0]['target'] == 100
+    assert restored['version'] > 1

@@ -270,8 +270,8 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
                 raise ValueError("Heater stability wait requires positive seconds")
             if wait_type_name == "heater_pair_reached" and seconds != 0:
                 raise ValueError("Heater reached wait requires seconds=0")
-            if not isinstance(wait.targets, list) or len(wait.targets) != 2:
-                raise ValueError("Heater pair wait requires two targets")
+            if not isinstance(wait.targets, list) or not 1 <= len(wait.targets) <= 4:
+                raise ValueError("Heater pair wait requires one to four targets")
             ids = []
             for target in wait.targets:
                 if (not isinstance(target, dict) or set(target) != {"device_id", "target_temperature"}
@@ -279,7 +279,7 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
                     raise ValueError("Each heater target requires device_id and target_temperature")
                 _validate_nonnegative_finite_number(target["target_temperature"], "wait.targets.target_temperature", step_label)
                 ids.append(target["device_id"])
-            if len(set(ids)) != 2:
+            if len(set(ids)) != len(ids):
                 raise ValueError("Heater pair wait requires distinct heaters")
             if validate_devices:
                 from src.utils.config import ConfigManager
@@ -295,8 +295,8 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
         if action_type == ActionType.SYRINGE_PAIR_DISPENSE:
             from src.devices.syringe_commands import SyringeCommand
             feeds = params.get("feeds")
-            if set(params) != {"feeds"} or not isinstance(feeds, list) or len(feeds) != 2:
-                raise ValueError("syringe_pair.dispense requires two feeds")
+            if set(params) != {"feeds"} or not isinstance(feeds, list) or not 2 <= len(feeds) <= 4:
+                raise ValueError("syringe_pair.dispense requires two to four feeds")
             ids = []
             for feed in feeds:
                 if not isinstance(feed, dict) or not isinstance(feed.get("device_id"), str) or not feed["device_id"].strip():
@@ -305,7 +305,7 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
                     raise ValueError("Unsupported parallel feed parameter")
                 SyringeCommand.model_validate({"action": "dispense", **{k: v for k, v in feed.items() if k != "device_id"}})
                 ids.append(feed["device_id"])
-            if len(set(ids)) != 2:
+            if len(set(ids)) != len(ids):
                 raise ValueError("Parallel feeds require distinct syringe pumps")
             if validate_devices:
                 from src.utils.config import ConfigManager

@@ -783,10 +783,30 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 ### 测试自动化接口
 
+同一 preview/start 接口接受多路请求。设 `feed_order=multi`，`lanes` 以参与端 A–D 为键，各端提供 temperatures、volumes_ml 两个条件列表、speed_hz、prime_volume_ml、available_ml、initialization，以及初始端的 null 或延迟端的整秒列表 hold_offsets_seconds。reaction_axes 依次为反应温度、保温分钟、按模式选用的升温分钟或功率。共用容量、预充、收集、清洗及启动确认字段沿用引导批次。每组记录 lane_conditions，延迟泵的计划、接受与完成时间写入 hold_feed。普通 YAML 执行器拒绝运行带 hold_feed 的组计划。
+
+编译计划时按每路预充量及所有正式剂量验证模式 0 的步长分辨率和理论运动秒数，预计超过 syringe_timeout 的动作在设备调用前拒绝。四路历史按参与端数量识别 guided_parameters 的长度；条件复用写入 heat.multi-feed-draft.v1，仅复制可编辑参数，不继承批次编号、确认或预充资格。暂停语义沿用当前反应/接样动作边界，页面显示 pause_pending 并允许取消请求。
+
+现场配置可用串口绑定模式 unbound 注册待到货设备，解析结果始终为待绑定。已有独立桌面数据目录需在其中的 config/system_config.yaml 补入新增的设备条目，原现场指纹需保留。
+
+
+`POST /api/test-automation/timing-simulation` 供进化版的四路时序模拟页使用。请求中的 `lanes` 仅含本批参与端（A–D），每端填写 `capacity_ml`、`volume_ml` 和 `speed_hz`。`hold_offsets_seconds` 省略或为 null 表示初始端，非空整秒列表表示延迟端。另传 `hold_seconds` 和可选的 `margin_seconds`（默认 5 秒）。至少一路初始端，每个延迟端独立占用一条组合轴，按端名排序，最多 200 组。
+
+接口返回共用的初始阶段 `initial_events`、总保温时长以及各组的 `hold_starts` 和 `hold_events`。两阶段分别使用相对秒数。每条事件记录该秒开始、完成及处理后仍在运行的端。行程换算复用当前模式 0 的整步取整。整个请求只在内存推演进料，独立于设备注册、七步批次执行及历史持久化。
+
 `POST /api/test-automation/preview` 校验批次并返回组计划和预充步骤。`POST /api/test-automation/start` 共用批次启动互斥、设备占用和恢复检查。请求在引导参数基础上增加 `feed_order`（A、B、AB、BA、AB_parallel）、`feed_anchor`（before_heat 或 hold）和 `delays_minutes` 数组。新页面 AB/BA 固定使用 hold；before_heat 保留兼容旧顺序进液记录。AB_parallel 沿用原引导配方的 syringe_pair.dispense，两路完成后才升温，要求 before_heat 和间隔 `[0]`。单路未用剂量轴为 `[0]`，间隔为 `[0]`。保温内进液还需提供 `hot_feed_confirmed: true`。`GET /api/test-automation/current` 返回本模式当前或最近批次。运行控制和历史日志沿用批次编号。
 
 保温内第二路的 `hold_feed` 参数只用于测试批次内部计划。专用执行器在有效微波状态采样后下发进液，复用泵所有权与停止代次校验。微波监督、进液结果和保温截止时间分别检查。普通执行器载入带该标记的流程时报错。同步设备驱动与串口资源管理沿用现有实现。
 
-`GET /api/test-automation/feed-window` 接收第二路 `lane`、`volume`（mL）、`speed`（Hz）、`hold`（分钟）和 `margin`（秒），仅计算可选窗口。测试批次固定执行两泵初始化，按初始化后模式 0 的全行程步数、配置容量及驱动的取整方式换算行程。预览与启动按每组参数复核，`feed_margin_seconds` 默认为 5，计划元数据 `hold_feed_window` 保存估算与上限。
+`GET /api/test-automation/feed-window` 接收 `lane`（A/B/C/D）、`volume`（mL）、`speed`（Hz）、`hold`（分钟）和 `margin`（秒）及可选的 `timeout`（秒，默认 120，与批次 syringe_timeout 一致），仅计算可选窗口。按初始化后模式 0 的全行程步数、该端配置容量及驱动的取整方式换算行程。四路页面对各延迟端使用最大剂量和最短保温时长请求窗口，输入提交或依赖变化取得新窗口后自动限制固定值、范围与列表，并合并重复时刻；取消过期查询，等待计算或查询失败时阻止预览。预览与启动仍按每组参数复核，`feed_margin_seconds` 默认为 5；旧双路计划元数据 `hold_feed_window` 保存估算与上限。
 
 测试自动化前端使用独立入口与七步页面，沿用引导式布局及公共条件、进度、图表工具。`GET /api/test-automation/batches` 仅列出本模式历史，详情和导出使用已有按批次编号读取接口。草稿键为 `heat.test-automation-draft.v1`；历史复用只复制参数、不带确认或预充资格。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。
+
+
+### 原版引导式与搭建式四路补齐（2026-12-04）
+
+`POST /api/guided/preview`、`/start`、`/prime` 同时接受旧 `GuidedRequest` 和 `GuidedMultiRequest`。后者以 `lanes`（A–D 的非空子集）提供每端 `temperatures`、`volumes_ml`、`speed_hz`、`prime_volume_ml`、`available_ml` 和 `initialization`，以 `reaction_axes` 提供微波温度、保温分钟及按模式可选的升温分钟/功率轴。普通引导不接受 `feed_order` 或 `hold_offsets_seconds`；所有参与端进料完成后升温。单路计划使用单泵 dispense，多路使用已有并行 dispense。共享 `GuidedLane`/`GuidedMultiRequest` 的设备映射及条件校验，进化版 `MultiFeedRequest` 继承并增加延迟轴。
+
+`MultiFeedPage` 的 `standardGuided` 模式复用七步表单，使用 `/api/guided` 和 `heat.guided-multi-draft.v1`；进化版继续使用原 API 和草稿键。旧草稿转换保留空值、固定/范围/列表条件、微波模式、初始化及共用参数，不继承启动确认或预充资格；旧运行批次继续使用原控制页。普通与进化版历史仍按 `feed_order` 区分；`lanes` 决定条件行长度及图表目标温度位置。
+
+搭建式的收样前泵集合取自 DeviceManager 已注册、启用且绑定模式非 `unbound` 的注射泵。同一集合用于连接预检、执行器资源占用和每次收样动作前停泵读回，覆盖新增 C/D，失联不当作停稳。普通引导继续显式传入本批参与端编号。设备驱动、同步串口管理、运动重试和停止语义不变。

@@ -558,9 +558,11 @@ steps:
 - 判断逻辑基于当前温度和设定温度差值
 - 超时会导致该步骤失败，不会静默继续
 
-### 双路加热器稳定等待 `heater_pair_stable`
+### 加热器稳定等待 `heater_pair_stable`
 
-同时检查两台加热器，只有两路读温均处于各自目标的容差范围内并持续指定时长，才继续。目标设备必须是两个不同的已启用加热器，目标温度须在设备范围内；`seconds` 和 `timeout` 必须为正数，`tolerance` 为非负有限数。步骤必须启用且 `on_error: stop`，不能跳过保护等待。
+四路扩展保留原等待类型名称，heater_pair_reached 和 heater_pair_stable 的 targets 都支持 1–4 台不同加热器。所有目标须共同满足原有温度条件。
+
+同时检查参与端的加热器，所有读温均处于各自目标的容差范围内并持续指定时长后才继续。目标设备须为 1–4 台不同的已启用加热器，目标温度须在设备范围内；`seconds` 和 `timeout` 必须为正数，`tolerance` 为非负有限数。步骤必须启用且 `on_error: stop`，不能跳过保护等待。
 
 ```yaml
 - id: precursor_temperature_stable
@@ -578,11 +580,11 @@ steps:
     timeout: 600
 ```
 
-引导式每组使用 ±5℃、连续30秒，约每秒读取一次两路温度；任一路越界或暂停后重新计时。稳定时长与总超时使用单调时钟，总超时扣除实际暂停。读取失败、非有限或无效温度及超时均停止实验，停止请求可中断等待。原 `temperature_reached` 单设备等待语义不变。
+引导式每组使用 ±5℃、连续30秒，约每秒读取一次各参与端温度；任一路越界或暂停后重新计时。稳定时长与总超时使用单调时钟，总超时扣除实际暂停。读取失败、非有限或无效温度及超时均停止实验，停止请求可中断等待。原 `temperature_reached` 单设备等待语义不变。
 
-### 双路加热器到温等待 `heater_pair_reached`
+### 加热器到温等待 `heater_pair_reached`
 
-用于预充前的升温门槛：同一轮读取中，两路有效实测温度均达到或超过各自显式目标（`pv >= target_temperature`）后立即继续，不要求稳定窗口，超过目标也可通过。`targets` 必须列出两个不同的已启用加热器及各自设备范围内的目标温度；`timeout` 必须为正数，`seconds` 必须为0（可省略），步骤必须启用且 `on_error: stop`。`tolerance` 不参与达标判断。
+用于预充前的升温门槛：同一轮读取中，各参与端有效实测温度均达到或超过各自显式目标（`pv >= target_temperature`）后立即继续，不要求稳定窗口，超过目标也可通过。`targets` 须列出 1–4 台不同的已启用加热器及各自设备范围内的目标温度；`timeout` 必须为正数，`seconds` 必须为0（可省略），步骤必须启用且 `on_error: stop`。`tolerance` 不参与达标判断。
 
 ```yaml
 - id: precursor_temperature_reached
@@ -928,9 +930,9 @@ interval_time: 0
 引导式片段使用 100℃门槛；60 分钟仅为暂定超时上限，须由实验室验证。引导式完整批次会在收取前复查降温条件，再切换产物阀并抽液。
 
 
-### 双泵排液
+### 多泵并行排液
 
-新增 `syringe_pair.dispense`，params.feeds 必须为两个不同已配置注射泵的排液参数对象，仅允许 device_id、volume、unit、speed、timeout；每路复用 SyringeCommand 的 dispense 校验与行程确认。动作必须 enabled=true、on_error=stop。已有同步驱动不变，由上层并行下发并等待两路完成，一路失败停止两路。暂停只在整对动作边界生效，不能保证精确硬件同步启动。
+新增 `syringe_pair.dispense`，params.feeds 须包含 2–4 台不同已配置注射泵的排液参数对象，仅允许 device_id、volume、unit、speed、timeout；每路复用 SyringeCommand 的 dispense 校验与行程确认。动作必须 enabled=true、on_error=stop。已有同步驱动不变，由上层并行下发并等待全部完成，一路失败停止本步全部进料端。暂停只在整个并行动作边界生效，不能保证精确硬件同步启动。
 
 ```yaml
 - id: feed_both
@@ -1042,3 +1044,10 @@ minimum_seconds必须为非负有限整秒，非零时只允许用于microwave_t
 `/experiment/test` 生成的计划在 metadata 中保存 `automation: test`、`feed_order`（A、B、AB、BA 或 AB_parallel）、`feed_anchor`（hold 或兼容旧记录的 before_heat）及 `delay_seconds`。`guided_parameters` 保持原引导式的六项或七项定义，不把等待时间混入升温时间或功率。`condition_id` 标识条件组合（含进液等待时间），相同条件的重复实验共用 condition_id，sample_index 与 sample_id 仍逐组独立。
 
 保温内进液的 `hold` 步骤使用内部 `params.hold_feed` 保存 `delay_seconds` 和第二路 `feed`（device_id、volume、unit、speed、timeout）；metadata.hold_feed_window 保存 `motion_seconds`、`margin_seconds`、`latest_seconds`。此参数只由测试自动化专用执行器处理，普通 YAML 引擎拒绝加载或执行，不能把导出的计划直接放到搭建式启动。最晚时刻是基于初始化模式 0、配置容量和步频的估算；成功仍须在本组保温截止前确认泵已完成，进液不延长总保温。AB_parallel 使用现有 syringe_pair.dispense，双泵完成后才开始微波升温，不带 hold_feed。
+
+
+### 四路引导记录与搭建式等待编辑（2026-12-04）
+
+原版四路引导生成的 `guided_parameters` 按「已选端温度（A–D 顺序）→ 已选端剂量（相同顺序）→ 微波温度 → 保温分钟 → 按模式可选的升温分钟/功率」排列。`lane_conditions` 保存各参与端 `temperature`、`volume_ml` 和 `hold_offset_seconds: null`，原版不生成内部 `hold_feed`。旧双路记录和 YAML 不改写。
+
+`heater_pair_reached` / `heater_pair_stable` 的标识保持兼容，`targets` 支持 1–4 台互不重复的加热器；搭建式图形编辑器可增删全部目标。并行 `syringe_pair.dispense` 支持 2–4 台互不重复的泵。包含转盘回零/换瓶的搭建式配方会在运行前占用、检查已启用且已配置绑定的所有注射泵，动作前逐台确认停止，包含 C/D。

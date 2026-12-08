@@ -485,7 +485,7 @@ function returnToSetup(reuse=false){
  validatedKey.value='';report.value='';previewCollection.value=null;previewYaml.value=[];previewPrime.value='';selected.value=0
  fieldErrors.value={};controlFeedback.value='';showCompleted.value=false
  error.value='';advancedOpen.value=false;stage.value=0;showProgress.value=false;newDraft.value=true;draftEnabled=true
- void router.replace({query:{...route.query,new:'1'}})
+ void router.replace({query:{new:'1'}})
 }
 async function acknowledgeInterrupted(){if(controlling.value)return;const id=batch.value.batch_id;controlling.value=true;try{if(!await confirmations.confirm('recover',()=>ElMessageBox.confirm('请在现场确认所有设备已停止，并检查预充残留、气泡和液路。解除锁定后可新建实验，原记录保留，不恢复原批次。','确认失败或中断后的设备状态',{type:'warning'}),()=>batch.value.batch_id===id))return;++refreshSequence;batch.value=(await axios.post(`/api/guided/${id}/acknowledge-interrupted`,{devices_stopped_confirmed:true})).data}catch(e){if(e!=='cancel'&&e!=='close')showError(e)}finally{controlling.value=false}}
 

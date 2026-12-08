@@ -1,3 +1,4 @@
+import * as multiFeed from '../src/experiment/multiFeed'
 import * as collection from '../src/experiment/guidedCollection'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -20,7 +21,7 @@ function page(){
   'vue-router':{useRoute:()=>route,useRouter:()=>({push:async(v:any)=>{route.query=typeof v==='string'?{}:v.query},replace:async(v:any)=>{route.query=v.query}})},
   axios:{get:async(url:string,options?:any)=>{calls.push(url);if(url.endsWith('/current'))return{data:current};if(url.endsWith('/batches'))return{data:records};if(url.endsWith('/runs')){const batchId=options?.params?.batch_id;assert.ok(batchId,'history summaries must be batch-filtered');const batch=details[batchId];const ids=[batch?.priming?.run_id,...(batch?.groups||[]).map((g:any)=>g.run_id)];return{data:runs.filter(r=>r.metadata?.batch_id===batchId||ids.includes(r.run_id))}};if(url.includes('/history/runs/')){const run=runs.find(r=>r.run_id===decodeURIComponent(url.split('/').pop()!));if(!run)throw Error('missing run');return{data:run}};if(url.endsWith('/plan')){if(failPlan)throw Error('missing');return{data:plans[url.split('/')[3]!]}};return{data:details[url.split('/')[3]!]}}},
   'element-plus':{ElMessageBox:{confirm:async()=>{if(!confirm)throw 'cancel'}}},
-  './BatchExperimentPage.vue':{},'../components/BatchHistoryCharts.vue':{},'../experiment/guidedProgress':progress,'../experiment/guidedCollection':collection,'../experiment/guidedHistory':history,
+  './MultiFeedPage.vue':{},'../experiment/multiFeed':multiFeed,'./BatchExperimentPage.vue':{},'../components/BatchHistoryCharts.vue':{},'../experiment/guidedProgress':progress,'../experiment/guidedCollection':collection,'../experiment/guidedHistory':history,
  }
  const exports:any={},scope=vue.effectScope()
  runInNewContext(compiled,{exports,localStorage:{getItem:(k:string)=>stored.get(k)||null,setItem:(k:string,v:string)=>stored.set(k,v),removeItem:(k:string)=>stored.delete(k)},require:(name:string)=>{assert.ok(name in imports,name);return imports[name]}})
@@ -66,10 +67,10 @@ test('history reuse replaces a draft only after confirmation and copies input wi
   await p.state.readDetail('B');p.stored.set('heat.guided-draft.v1','existing')
   await p.state.reuseConditions();assert.equal(p.stored.get('heat.guided-draft.v1'),'existing')
   p.confirm();await p.state.reuseConditions()
-  const draft=JSON.parse(p.stored.get('heat.guided-draft.v1')!)
-  assert.equal(p.route.query.new,'1');assert.equal(draft.kind,'guided-history')
-  assert.deepEqual(draft.request.axes,request.axes);assert.equal(draft.request.prime_drain_seconds,200)
-  for(const key of ['experiment_name','plumbing_confirmed','bottles_confirmed','priming_batch_id','sample_id'])assert.equal(draft.request[key],undefined)
+  const draft=JSON.parse(p.stored.get(multiFeed.guidedMultiDraftKey)!)
+  assert.equal(p.route.query.new,'1');assert.equal(p.stored.has('heat.guided-draft.v1'),false)
+  assert.deepEqual(draft.lanes.filter((l:any)=>l.selected).map((l:any)=>l.key),['A','B']);assert.equal(draft.target.list,'70, 80');assert.equal(draft.values.prime_drain_seconds,200)
+  for(const key of ['experiment_name','plumbing_confirmed','bottles_confirmed','priming_batch_id','sample_id'])assert.equal(draft.values[key],undefined)
   assert.equal(request.plumbing_confirmed,true)
   assert.ok(p.calls.every(url=>url.startsWith('/api/guided/')||url==='/api/experiments/history/runs'))
  }finally{p.dispose()}

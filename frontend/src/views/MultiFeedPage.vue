@@ -1,0 +1,321 @@
+<template>
+  <div class="guided">
+    <header><h2>{{ runId ? '实验进度' : '新建实验' }}</h2><el-button @click="router.push(entryPath)">返回实验入口</el-button></header>
+    <nav v-if="!runId" aria-label="实验步骤"><button v-for="(title,i) in stages" :key="title" :class="{active:stage===i}" :aria-current="stage===i?'step':undefined" :disabled="i>stage || busy" @click="go(i)"><b>{{ i+1 }}</b>{{ title }}</button></nav>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <section v-if="runId">
+      <h3>{{ batch?.experiment_name || '批次进度' }}</h3>
+      <p>{{ stateLabel }} · 第 {{ batch?.current_group || 0 }} / {{ batch?.total_groups || 0 }} 组 · {{ batch?.progress?.step_label }}</p>
+      <p v-if="batch?.pause_pending" role="status">已请求暂停，将在当前反应或接样运动完成后暂停；如需中止，请使用「停止批次」。</p>
+      <p v-if="batch?.error" class="error">{{ batch.error }}</p>
+      <p v-if="batch?.priming">各端已预充次数：{{ Object.keys(batch.request.lanes).sort().map((k,i)=>k+' '+batch.priming.completed_cycles[i]).join(' / ') }}</p>
+      <div v-for="group in batch?.groups" :key="group.index">
+        <h4>第 {{ group.index }} 组 · {{ states[group.state] || group.state }}</h4>
+        <p>{{ conditionLabel(group.lane_conditions || {}) }}</p>
+        <p v-for="trace in group.hold_feed" :key="trace.device_id">{{ trace.device_id }} · 计划 {{ trace.scheduled_seconds }} 秒 · 接受 {{ seconds(trace.accepted_seconds) }} · 完成 {{ seconds(trace.completed_seconds) }}</p>
+      </div>
+      <div class="buttons">
+        <el-button v-if="batch?.state==='running' && !batch?.pause_pending" :disabled="busy" @click="control('pause')">暂停</el-button>
+        <el-button v-if="batch?.state==='paused' || batch?.pause_pending" :disabled="busy" @click="control('resume')">{{ batch?.pause_pending?'取消暂停':'继续' }}</el-button>
+        <el-button v-if="['running','paused'].includes(batch?.state) || batch?.cleanup_pending" type="danger" @click="control('stop')">停止批次</el-button>
+        <el-button v-if="batch?.recovery_required" :disabled="busy" @click="control('acknowledge-interrupted')">现场确认恢复</el-button>
+        <router-link :to="{path:entryPath,query:{view:'history',batch_id:runId}}">查看批次记录</router-link>
+      </div>
+    </section>
+    <form v-else class="layout" @submit.prevent="advance" @change="limitFeedTimes">
+      <main><section>
+        <h3>{{ stages[stage] }}</h3>
+        <template v-if="stage===0">
+          <label>实验名称<input v-model.trim="name" required maxlength="80" placeholder="请输入实验名称"></label>
+          <h4>本批参与的进料端</h4>
+          <div class="selector"><label v-for="lane in lanes" :key="lane.key"><input v-model="lane.selected" type="checkbox"> {{ lane.key }} 路</label></div>
+          <p>只对勾选的端加热、预充和进料。</p>
+        </template>
+        <template v-if="stage===1 && !standardGuided">
+          <div class="grid"><label v-for="lane in active" :key="lane.key">{{ lane.key }} 路进料阶段<select v-model="lane.phase"><option value="initial">升温前初始进料</option><option value="hold">保温内延迟进料</option></select></label></div>
+          <p>延迟端从正式保温开始计时，可同时进料。</p>
+        </template>
+        <p v-if="stage===1 && standardGuided">所有参与端并行进料，各端确认完成后再启动微波升温。</p>
+        <label v-if="stage===2">微波模式<select v-model="mode"><option value="constant_rate">恒速率</option><option value="auto_power">自动功率</option><option value="manual_power">手动功率</option></select></label>
+        <div v-for="axis in stageAxes" :key="axis.label" class="axis">
+          <div class="axis-heading"><strong>{{ axis.label }}（{{ axis.unit }}）</strong></div>
+          <div class="axis-controls">
+            <label>设置方式<select v-model="axis.mode"><option value="fixed">固定值</option><option value="range">范围与间隔</option><option value="list">指定数值</option></select></label>
+            <label v-if="axis.mode!=='list'">{{ axis.mode==='fixed'?'数值':'起点' }}<input v-model="axis.start" required type="number" step="any" :max="delayMaximum(axis)"></label>
+            <template v-if="axis.mode==='range'"><label>终点<input v-model="axis.end" required type="number" step="any" :max="delayMaximum(axis)"></label><label>间隔<input v-model="axis.interval" required type="number" step="any"></label></template>
+            <label v-if="axis.mode==='list'">逗号分隔<input v-model="axis.list" required :placeholder="axis.unit==='分钟' && stage===1?'如 5, 10, 15:30':'如 1, 2, 3'"></label>
+          </div>
+        </div>
+        <div v-if="stage===1" class="grid settings"><label v-for="lane in active" :key="lane.key">{{ lane.key }} 路进料速度（Hz）<input v-model.number="lane.speed" required type="number" min="5" max="5000"></label></div>
+        <p v-if="stage===3">反应液降至 100℃ 及以下后收集，每组使用独立产物瓶。</p>
+        <p v-if="stage===4">通道三进清洗液，通道四排液。清洗后等待滴液，再换瓶。</p>
+        <template v-if="stage===5">
+          <p>每批初始化和预充一次，按第一组目标温度加热。</p>
+          <div v-for="lane in active" :key="lane.key" class="axis"><h4>{{ lane.key }} 路预充</h4><div class="grid">
+            <label>初始化方向<select v-model="lane.direction" required><option value="">请选择</option><option value="Z">Z：左吸右排</option><option value="Y">Y：右吸左排</option></select></label>
+            <label>初始化代码<select v-model.number="lane.code" required><option value="">请选择</option><option v-for="code in codes" :key="code">{{ code }}</option></select></label>
+            <label>单次预充量（mL）<input v-model.number="lane.prime" required type="number" step="any"></label>
+            <label>可用储液量（mL）<input v-model.number="lane.available" required type="number" step="any"></label>
+          </div></div>
+        </template>
+        <div class="grid settings">
+          <label v-for="field in stageFields" :key="field[0]">{{ field[1] }}<input v-model.number="values[field[0]]" required type="number" step="any"></label>
+          <label v-if="stage===3">排液方向<select v-model="direction.drain_direction"><option>CW</option><option>CCW</option></select></label>
+          <label v-if="stage===4">清洗进液方向<select v-model="direction.clean_direction"><option>CW</option><option>CCW</option></select></label>
+        </div>
+        <div v-if="[1,2,6].includes(stage) && delayed.length" class="notice" role="status">
+          <p v-for="lane in delayed" :key="lane.key">
+            <strong>{{ lane.key }} 路：</strong>
+            <template v-if="feedWindows[lane.key]?.window">最晚在保温第 {{ feedClock(feedWindows[lane.key]!.window!.latest_seconds) }} 开始进料。</template>
+            <template v-else>{{ feedWindows[lane.key]?.pending ? '正在计算最晚进料时刻…' : feedWindows[lane.key]?.error || '填写剂量、速度、余量和保温时长后，自动限制最晚时刻。' }}</template>
+            <span v-if="feedWindows[lane.key]?.notice" class="limit-notice">{{ feedWindows[lane.key]!.notice }}</span>
+          </p>
+        </div>
+        <p v-if="stage===6">生成批次后，逐组核对参与端、剂量和进料时刻。</p>
+      <section v-if="plan"><h3>批次预览 · {{ plan.total_groups }} 组</h3>
+        <div class="table"><table><thead><tr><th>组号</th><th v-for="l in active" :key="l.key">{{ l.key }} 路</th><th>反应温度 / 保温</th><th v-if="mode!=='auto_power'">{{ mode==='manual_power'?'功率':'升温时长' }}</th></tr></thead>
+          <tbody><tr v-for="{metadata} in plan.recipes" :key="metadata.sample_index"><td>{{ metadata.sample_index }}</td>
+            <td v-for="l in active" :key="l.key">{{ metadata.lane_conditions[l.key].temperature }} ℃ · {{ metadata.lane_conditions[l.key].volume_ml }} mL<br>
+              {{ metadata.lane_conditions[l.key].hold_offset_seconds===null?'升温前':'保温 '+feedClock(metadata.lane_conditions[l.key].hold_offset_seconds) }}
+            </td>
+            <td>{{ metadata.guided_parameters[active.length*2] }} ℃ / {{ metadata.guided_parameters[active.length*2+1] }} 分钟</td>
+            <td v-if="mode!=='auto_power'">{{ metadata.guided_parameters[active.length*2+2] }} {{ mode==='manual_power'?'%':'分钟' }}</td>
+          </tr></tbody></table></div>
+        <details><summary>预充及各组完整步骤</summary><pre>{{ JSON.stringify([plan.priming,...plan.recipes],null,2) }}</pre></details>
+        <label class="check"><input v-model="confirmed" type="checkbox">现场已核对参与端接线、液路、容量、初始化方向和代码{{ standardGuided?'':'、热态进料条件' }}及各组空瓶</label>
+        <el-button type="primary" :disabled="busy || !confirmed" @click="start">启动真实批次</el-button>
+      </section>
+      </section></main>
+      <aside><h3>本批实验</h3><p>参与端　{{ active.map(l=>l.key).join('、') || '待选择' }}</p>
+        <p v-if="stage>0">初始进料　{{ active.filter(l=>l.phase==='initial').map(l=>l.key).join('、') || '待选择' }}</p>
+        <p v-if="stage>0 && !standardGuided">延迟进料　{{ active.filter(l=>l.phase==='hold').map(l=>l.key).join('、') || '无' }}</p>
+        <div class="estimate"><small>预计实验组数</small><div class="count">{{ groupCount ?? '—' }}<small> 组</small></div></div>
+        <router-link v-if="stage===1 && !standardGuided" to="/experiment/test/timing?example=overlap" target="_blank">查看重叠进料示例 ↗</router-link>
+      </aside>
+      <footer><el-button v-if="stage>0" :disabled="busy" @click="go(stage-1)">上一步</el-button>
+        <el-button native-type="submit" type="primary" :loading="busy">{{ stage===6?'生成并校验批次':'下一步' }}</el-button>
+      </footer>
+    </form>
+  </div>
+</template>
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import axios from 'axios'
+import { feedClock } from '../experiment/testAutomation'
+import { ElMessageBox } from 'element-plus'
+import { makeAxis, axisValues, multiDraftKey, guidedMultiDraftKey, legacyGuidedMultiDraft, conditionLabel, limitFeedAxis, type FeedAxis } from '../experiment/multiFeed'
+import { microwaveHoldSeconds } from '../experiment/batch'
+
+const props=defineProps<{standardGuided?:boolean}>()
+const standardGuided=props.standardGuided===true
+const entryPath=standardGuided?'/experiment/batch':'/experiment/test'
+const apiPrefix=standardGuided?'/api/guided':'/api/test-automation'
+const draftKey=standardGuided?guidedMultiDraftKey:multiDraftKey
+const route=useRoute(), router=useRouter()
+const runId=computed(()=>typeof route.query.batch_id==='string'?route.query.batch_id:'')
+const stages=['前驱体加热','前驱体进料','微波反应','产物收集','清洗与排液','预充与排气','批次确认']
+const stage=ref(0)
+const name=ref(''), mode=ref<'auto_power'|'constant_rate'|'manual_power'>('constant_rate')
+const target=reactive(makeAxis('微波反应温度','℃')), hold=reactive(makeAxis('保温时长','分钟'))
+const modeValues=reactive({constant_rate:makeAxis('升温时长','分钟'),manual_power:makeAxis('微波功率','%')})
+const codes=[0,1,2,...Array.from({length:31},(_,i)=>i+10)]
+const lanes=reactive(Array.from('ABCD',(key,i)=>({key,selected:i<2,phase:'initial',times:makeAxis(key+' 路延迟进料时刻','分钟'),temps:makeAxis(key+' 路目标温度','℃'),volumes:makeAxis(key+' 路剂量','mL'),
+  speed:100,prime:'',available:'',direction:'',code:''})))
+const fields=[
+ ['repeats','每项条件重复次数'],['feed_margin_seconds','进液余量（秒）'],['prime_cycles','每端预充次数'],
+ ['prime_heat_minutes','预充前保温（分钟）'],['prime_drain_flow','预充排液流量（mL/min）'],['prime_drain_seconds','预充排液时长（秒）'],
+ ['reactor_available_ml','反应器可用容积（mL）'],['waste_available_ml','废液瓶可用容积（mL）'],
+ ['drain_flow','产物与清洗排液流量（mL/min）'],['product_drain_seconds','产物排液时长（秒）'],
+ ['clean_volume','单次清洗量（mL）'],['clean_flow','清洗进液流量（mL/min）'],['clean_dwell','清洗停留时间（秒）'],
+ ['clean_cycles','清洗次数'],['clean_drain_seconds','清洗排液时长（秒）'],['turntable_drip_seconds','换瓶前滴液等待（秒）']
+] as const
+const active=computed(()=>lanes.filter(l=>l.selected))
+const delayed=computed(()=>standardGuided?[]:active.value.filter(l=>l.phase==='hold'))
+const reactionAxes=computed(()=>[target,hold,...(mode.value==='auto_power'?[]:[modeValues[mode.value]])])
+const feedAxes=computed(()=>active.value.flatMap(l=>[l.volumes,...(!standardGuided && l.phase==='hold'?[l.times]:[])]))
+const tempAxes=computed(()=>active.value.map(l=>l.temps))
+const stageAxes=computed(()=>[tempAxes.value,feedAxes.value,reactionAxes.value][stage.value] || [])
+const fieldSteps:Record<typeof fields[number][0],number>={
+  repeats:6,feed_margin_seconds:1,prime_cycles:5,prime_heat_minutes:5,prime_drain_flow:5,prime_drain_seconds:5,
+  reactor_available_ml:5,waste_available_ml:5,drain_flow:3,product_drain_seconds:3,
+  clean_volume:4,clean_flow:4,clean_dwell:4,clean_cycles:4,clean_drain_seconds:4,turntable_drip_seconds:4,
+}
+const stageFields=computed(()=>fields.filter(([key])=>fieldSteps[key]===stage.value
+  && (key!=='feed_margin_seconds'||active.value.some(l=>l.phase==='hold'))))
+const values=reactive<Record<string,number|string>>({repeats:1,feed_margin_seconds:5})
+const direction=reactive({drain_direction:'CCW',clean_direction:'CW'})
+const error=ref(''), busy=ref(false), plan=ref<any>(null), batch=ref<any>(null), confirmed=ref(false)
+const seconds=(value?:number)=>value===undefined?'未确认':value.toFixed(2)+' 秒'
+const states:Record<string,string>={running:'运行中',paused:'已暂停',failed:'失败',stopped:'已停止',completed:'已完成',interrupted:'中断'}
+const stateLabel=computed(()=>states[batch.value?.state] || '读取中')
+type FeedWindow = {motion_seconds:number,margin_seconds:number,latest_seconds:number}
+const feedWindows=ref<Record<string,{window:FeedWindow|null,pending:boolean,error:string,notice:string}>>({})
+const windowInputs=computed(()=>runId.value?[]:delayed.value.map(lane=>{
+  try {
+    const volume=Math.max(...axisValues(lane.volumes)), holdMinutes=Math.min(...axisValues(hold))
+    const speed=lane.speed, margin=String(values.feed_margin_seconds).trim()?Number(values.feed_margin_seconds):NaN
+    const timeout=Number(values.syringe_timeout ?? 120)
+    if(!(volume>0)||!Number.isInteger(speed)||speed<5||speed>5000||!Number.isInteger(margin)||margin<0||margin>3600)throw Error()
+    if(!Number.isFinite(timeout)||timeout<=0||timeout>3600)throw Error()
+    microwaveHoldSeconds(holdMinutes)
+    return {key:lane.key,params:{lane:lane.key,volume,hold:holdMinutes,speed,margin,timeout}}
+  } catch { return {key:lane.key,params:null} }
+}))
+function delayMaximum(axis:FeedAxis) {
+  const lane=delayed.value.find(l=>l.times===axis)
+  const window=lane && feedWindows.value[lane.key]?.window
+  return window ? window.latest_seconds/60 : undefined
+}
+function limitFeedTimes() {
+  if(runId.value)return
+  for(const lane of delayed.value) {
+    const state=feedWindows.value[lane.key]
+    if(state?.window && !state.pending && limitFeedAxis(lane.times,state.window.latest_seconds))
+      state.notice='已自动调整进料时刻；列表中重复时刻只生成一次。请核对调整后的实验组合。'
+  }
+}
+function feedTimingIssue() {
+  for(const lane of delayed.value) {
+    const state=feedWindows.value[lane.key]
+    if(state?.pending)return '正在计算最晚进料时刻，请稍后继续'
+    if(!state?.window)return lane.key+' 路：'+(state?.error||'请填写有效的剂量、速度、余量和保温时长')
+    try { axisValues(lane.times,true) } catch(e) { return (e as Error).message }
+  }
+  return ''
+}
+watch(()=>JSON.stringify(windowInputs.value),(_,__,onCleanup)=>{
+  const inputs=windowInputs.value
+  feedWindows.value=Object.fromEntries(inputs.map(({key,params})=>[key,{window:null,pending:!!params,error:'',notice:''}]))
+  const controller=new AbortController()
+  const timer=setTimeout(()=>{
+    void Promise.all(inputs.map(async({key,params})=>{
+      if(!params)return
+      try {
+        const {data}=await axios.get('/api/test-automation/feed-window',{params,signal:controller.signal})
+        if(!controller.signal.aborted)feedWindows.value[key]!.window=data
+      } catch(e:any) {
+        if(!controller.signal.aborted)feedWindows.value[key]!.error=String(e.response?.data?.detail||'无法计算最晚进料时刻，请检查连接')
+      } finally {
+        if(!controller.signal.aborted){feedWindows.value[key]!.pending=false;limitFeedTimes()}
+      }
+    }))
+  },200)
+  onCleanup(()=>{clearTimeout(timer);controller.abort()})
+},{immediate:true,flush:'sync'})
+function go(index:number) {
+  error.value=''
+  stage.value=index
+}
+function advance() {
+  if(busy.value)return
+  error.value=''
+  try {
+    limitFeedTimes()
+    if(!active.value.length)throw Error('请选择本批参与端')
+    if(stage.value===1 && !active.value.some(l=>l.phase==='initial'))throw Error('请至少选择一个初始进料端')
+    for(const axis of stageAxes.value) {
+      const vs=axisValues(axis,active.value.some(l=>axis===l.times))
+      if(vs.some(v=>v<0 || (v===0 && active.value.some(l=>axis===l.volumes))))throw Error(axis.label+' 超出有效范围')
+    }
+    if(stage.value>=2 && feedTimingIssue())throw Error(feedTimingIssue())
+    if(stage.value<6)go(stage.value+1)
+    else void preview()
+  }catch(e){report(e)}
+}
+const groupCount=computed(()=>{
+  try {
+    if(!active.value.length || !(Number(values.repeats)>0))return null
+    return [...tempAxes.value,...feedAxes.value,...reactionAxes.value].reduce((count,axis)=>
+      count*axisValues(axis,active.value.some(l=>axis===l.times)).length,Number(values.repeats))
+  }catch{return null}
+})
+function request() {
+  const axes=reactionAxes.value.map(axis=>axisValues(axis))
+  const selected=lanes.filter(l=>l.selected)
+  const settings={...values}
+  if(standardGuided)delete settings.feed_margin_seconds
+  return {...(standardGuided?{}:{feed_order:'multi'}),experiment_name:name.value,microwave_mode:mode.value,reaction_axes:axes,
+    ...settings,...direction,lanes:Object.fromEntries(selected.map(l=>[l.key,{temperatures:axisValues(l.temps),
+    volumes_ml:axisValues(l.volumes),speed_hz:l.speed,prime_volume_ml:l.prime,available_ml:l.available,
+    initialization:{direction:l.direction,initialization_code:l.code},...(standardGuided?{}:{hold_offsets_seconds:l.phase==='hold'?axisValues(l.times,true):null})}]))}
+}
+let revision=0
+watch([name,mode,target,hold,modeValues,lanes,values,direction],()=>{revision++;plan.value=null;confirmed.value=false},{deep:true,flush:'sync'})
+function report(e:any) {
+  const detail=e.response?.data?.detail
+  error.value=Array.isArray(detail)?detail.filter(d=>!String(d.loc?.[1]).includes('FlexibleRequest')).map(d=>d.loc.slice(2).join(' / ')+' '+d.msg).join('；'):detail || e.message
+}
+async function preview(){
+  if(busy.value)return
+  limitFeedTimes()
+  const issue=feedTimingIssue()
+  if(issue){error.value=issue;return}
+  busy.value=true;error.value='';plan.value=null;confirmed.value=false
+  const token=revision
+  try {const {data}=await axios.post(apiPrefix+'/preview',request());if(token===revision)plan.value=data}
+  catch(e){if(token===revision)report(e)}finally{busy.value=false}
+}
+async function start(){
+  if(!plan.value || !confirmed.value || busy.value)return
+  const token=revision
+  busy.value=true;error.value=''
+  try{
+    await ElMessageBox.confirm('现场设备将开始批次准备、回零和预充。','启动真实批次')
+    if(token!==revision || !confirmed.value)return
+    const {data}=await axios.post(apiPrefix+'/start',{...request(),plumbing_confirmed:true,
+      initialization_confirmed:true,bottles_confirmed:true,priming_confirmed:true,...(standardGuided?{}:{hot_feed_confirmed:true})})
+    batch.value=data
+    await router.replace({path:route.path,query:{...(standardGuided?{resume:'1'}:{}),batch_id:data.batch_id}})
+    try{localStorage.removeItem(draftKey);if(standardGuided)localStorage.removeItem('heat.guided-draft.v1')}catch{error.value='批次已启动，本机草稿清理失败'}
+    await refresh()
+  }catch(e){if(e!=='cancel'&&e!=='close')report(e)}finally{busy.value=false}
+}
+async function refresh(){
+  if(!runId.value)return
+  try{batch.value=(await axios.get('/api/guided/'+encodeURIComponent(runId.value))).data}
+  catch(e){report(e)}
+}
+async function control(action:string){
+  if(busy.value && action!=='stop')return
+  const recovery=action==='acknowledge-interrupted'
+  try{
+    if(recovery) await ElMessageBox.confirm('确认所有设备已停止，已检查液路和残液。','解除恢复锁')
+    busy.value=true
+    await axios.post('/api/guided/'+encodeURIComponent(runId.value)+'/'+action,recovery?{devices_stopped_confirmed:true}:{})
+    await refresh()
+  }catch(e){if(e!=='cancel'&&e!=='close')report(e)}finally{busy.value=false}
+}
+function saveDraft() {
+  if(runId.value)return
+  try {localStorage.setItem(draftKey,JSON.stringify({name:name.value,stage:stage.value,mode:mode.value,
+    lanes,target,hold,modeValues,values,direction}))}catch{error.value='无法保存本机草稿'}
+}
+function restoreDraft() {
+  if(runId.value)return
+  try {
+    const raw=localStorage.getItem(draftKey)
+    const legacy=standardGuided && !raw?localStorage.getItem('heat.guided-draft.v1'):null
+    if(!raw && !legacy)return
+    const d=raw?JSON.parse(raw):legacyGuidedMultiDraft(JSON.parse(legacy!))
+    if(!Array.isArray(d.lanes)||d.lanes.length!==4||!stages[d.stage])throw Error()
+    lanes.forEach((lane,i)=>Object.assign(lane,d.lanes[i],{key:lane.key},standardGuided?{phase:'initial'}:{}))
+    name.value=d.name;mode.value=d.mode;stage.value=d.stage
+    Object.assign(target,d.target);Object.assign(hold,d.hold);Object.assign(modeValues,d.modeValues)
+    Object.assign(values,d.values);Object.assign(direction,d.direction)
+  }catch{error.value='草稿读取失败，请返回入口重新新建实验'}
+}
+restoreDraft()
+watch([name,stage,mode,lanes,target,hold,modeValues,values,direction],saveDraft,{deep:true})
+let timer:ReturnType<typeof setInterval>
+onMounted(()=>{void refresh();timer=setInterval(()=>{if(runId.value)void refresh()},2000)})
+onUnmounted(()=>{revision++;confirmed.value=false;clearInterval(timer)})
+</script>
+<style scoped src="../styles/guidedWizard.css"></style>
+<style scoped>
+.guided{max-width:1400px}.layout main{min-width:0}h4{margin:20px 0 10px}
+.selector,.buttons{display:flex;flex-wrap:wrap;gap:12px}.selector label,.check{display:flex;flex-direction:row;align-items:center;gap:8px}
+.selector label{padding:8px 16px;border:1px solid #ccddeb;border-radius:8px}.selector label:has(:checked){background:#edf7ff;border-color:#409eff}
+.check{margin:20px 0}.error{color:#aa332b}.estimate .count small{display:inline}aside a{display:inline-block;margin-top:14px}
+.limit-notice{display:block;margin-top:4px}
+</style>

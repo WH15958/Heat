@@ -10,6 +10,7 @@ from src.experiment.actions import (
     validate_turntable_step,
 )
 from src.experiment.recipe_turntable import RecipeTurntable, RecipeCollection, turntable_steps, check_turntable_connections
+from src.experiment.turntable_sequence import collection_syringe_ids
 from src.experiment.progress import ActivityProgress
 from src.devices.microwave import MicrowaveSegment
 from src.devices.syringe_pump import is_initialization_pending
@@ -121,7 +122,7 @@ class StepExecutor:
     async def reserve_syringes(self, steps):
         ids = set()
         if any(s.type != ActionType.TURNTABLE_STOP for s in turntable_steps(steps)):
-            ids.update(("syringe_pump1", "syringe_pump2"))
+            ids.update(collection_syringe_ids(self._dm))
         for step in steps:
             if not step.enabled:
                 continue

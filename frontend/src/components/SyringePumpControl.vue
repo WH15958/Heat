@@ -5,7 +5,7 @@
         <img :src="deviceArtwork" alt="" />
         <strong>{{ state.name }}</strong>
         <span>MSP1-CX · {{ state.capacity_ml }} mL</span>
-        <el-tag size="small" :type="state.connected ? 'success' : 'info'">{{ state.connected ? '已连接' : state.configured ? '未连接' : '待配置' }}</el-tag>
+        <el-tag size="small" :type="state.connected ? 'success' : 'info'">{{ state.connected ? '已连接' : state.binding_error === 'unbound' ? '待绑定' : state.configured ? '未连接' : '待配置' }}</el-tag>
       </div>
       <DeviceConnectionControls :device-key="'syringe:'+state.device_id" :connected="state.connected" :loading="pending" :connect-disabled="!state.configured || state.binding_resolved === false" :disconnect-disabled="!!state.owner" @connect="connect" @disconnect="disconnect" />
     </div>

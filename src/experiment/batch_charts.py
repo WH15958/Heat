@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from src.experiment.experiment_logger import get_experiment_run
 
-VERSION = 1
+VERSION = 2  # Rebuild caches created before variable-length multi-feed parameters.
 
 
 def finite(value):
@@ -51,7 +51,9 @@ def chart_run(run, index):
     if total is not None:
         phases[6] += max(0, total - sum(phases))
     parameters = (run.get("metadata") or {}).get("guided_parameters") or []
-    target = parameters[4] if len(parameters) > 4 else None
+    lanes = (run.get("metadata") or {}).get("lane_conditions")
+    target_index = 2 * len(lanes) if lanes else 4
+    target = parameters[target_index] if len(parameters) > target_index else None
     temperature = []
     for device_id, data in (run.get("sensor_data") or {}).get("microwaves", {}).items():
         points, previous = [], None

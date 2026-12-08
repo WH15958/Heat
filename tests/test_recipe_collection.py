@@ -97,3 +97,20 @@ def test_executor_selects_pair_and_records_axes(rig):
         assert await executor._turntables['turntable1'].cleanup(normal=True)
         assert r.owner is p.owner is None
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('lane', [3, 4])
+def test_four_ring_route_checks_added_syringe_before_movement(rig, lane):
+    from test_guided import FakeSyringe
+    async def run():
+        dm, _, _, writes, helper = prepare(rig)
+        pump = FakeSyringe(dm, f'syringe_pump{lane}')
+        pump.read = lambda: dict(read_ok=True, busy=True)
+        dm.syringe_pumps[pump.did] = pump
+        await helper.claim()
+        writes.clear()
+        with pytest.raises(RuntimeError, match=pump.did):
+            await helper.execute_action(ActionType.TURNTABLE_HOME)
+        assert all(w[1] == 'stop' for w in writes)
+        assert await helper.cleanup()
+    asyncio.run(run())

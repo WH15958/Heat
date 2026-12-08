@@ -40,7 +40,7 @@ class FakeSyringe:
     def __init__(self, dm, did):
         self.dm, self.did = dm, did
         self.owner = None
-        self.config = SimpleNamespace(capacity_ml=2.5)
+        self.config = SimpleNamespace(capacity_ml=2.5, enabled=True, connection=SimpleNamespace(binding=SimpleNamespace(mode="fixed_port")))
         self.device = SimpleNamespace(is_connected=lambda: True)
         self.result = "completed"
         self.position = 0
@@ -90,6 +90,7 @@ class FakeManager:
     def __init__(self):
         self.calls = []
         self.syringes = {did: FakeSyringe(self, did) for did in ("syringe_pump1", "syringe_pump2")}
+        self.syringe_pumps = self.syringes
         self.valves = {"valve1": SimpleNamespace(is_connected=lambda: True)}
         self.valve_owner = None
         self.valve_energized = None

@@ -3,7 +3,7 @@ from src.experiment.actions import ActionType
 from src.experiment.guided_collection import GuidedCollection
 from src.experiment.collection_layout import collection_plan
 from src.experiment.turntable_sequence import (
-    TurntableSequence, verify_collection_pumps, verify_collection_valve,
+    TurntableSequence, collection_syringe_ids, verify_collection_pumps, verify_collection_valve,
 )
 
 
@@ -34,7 +34,7 @@ def check_turntable_connections(dm, steps):
     valve = dm.valves.get("valve1")
     if pump is None or not pump.is_connected() or valve is None or not valve.is_connected():
         raise RuntimeError("转盘运动需要已连接的 pump1 和 valve1")
-    for did in ("syringe_pump1", "syringe_pump2"):
+    for did in collection_syringe_ids(dm):
         if not dm.syringe(did).device.is_connected():
             raise RuntimeError(f"转盘运动需要已连接的 {did}")
 

@@ -85,7 +85,9 @@
           <select :disabled="step.type.startsWith('turntable.')" :value="step.wait?.type || 'none'" @change="changeWaitType(inputText($event))"><option v-for="option in waitOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select>
           <ParameterFields :fields="waitFields(step.wait?.type)" :values="step.wait || {}" :devices="devicesFor(waitGroup(step.wait?.type))" @change="(k, v) => set(['steps', selected, 'wait', k], v)" />
           <template v-if="['heater_pair_stable','heater_pair_reached'].includes(step.wait?.type || '')">
-            <div v-for="i in 2" :key="i"><strong>加热器 {{ i }}</strong><ParameterFields :fields="heaterStableTargetFields" :values="step.wait?.targets?.[i-1] || {}" :devices="devicesFor('heater')" @change="(k, v) => set(['steps', selected, 'wait', 'targets', i-1, k], v)" /></div>
+            <div v-for="(target,i) in heaterTargets" :key="i"><strong>加热器 {{ i+1 }}</strong><ParameterFields :fields="heaterStableTargetFields" :values="target" :devices="devicesFor('heater')" @change="(k, v) => set(['steps', selected, 'wait', 'targets', i, k], v)" /><el-button :disabled="heaterTargets.length<=1" @click="removeHeaterTarget(i)">移除该加热器</el-button></div>
+            <el-button :disabled="heaterTargets.length>=4" @click="addHeaterTarget">添加等待加热器</el-button>
+            <p class="hint">选择 1–4 台不同加热器，全部满足各自目标后才继续。</p>
           </template>
         </details>
         <label>步骤失败时<select :disabled="step.type.startsWith('turntable.')" :value="step.on_error || 'stop'" @change="set(['steps', selected, 'on_error'], inputText($event))"><option value="stop">停止实验</option><option value="skip">跳过并继续</option></select></label>
@@ -134,6 +136,7 @@ watch(source, () => {
 const steps = computed<Step[]>(() => definition.value.steps ?? [])
 const step = computed(() => steps.value[selected.value])
 const segments = computed<Record<string, any>[]>(() => Array.isArray(step.value?.params?.segments) ? step.value!.params!.segments : [])
+const heaterTargets = computed<Record<string, any>[]>(() => Array.isArray(step.value?.wait?.targets) ? step.value!.wait!.targets : [])
 const dirty = computed(() => source.value !== baseline.value || filename.value !== loadedFilename.value)
 const inputText = (event: Event) => (event.target as HTMLInputElement).value
 function changeSource(value: string) {
@@ -152,11 +155,24 @@ function set(path: Path, value: unknown) { mutate(doc => setValue(doc, path, val
 function changeWaitType(type: string) {
   mutate(doc => {
     setValue(doc, ['steps', selected.value, 'wait', 'type'], type)
+    if (['heater_pair_reached','heater_pair_stable'].includes(type) && !heaterTargets.value.length)
+      setValue(doc, ['steps', selected.value, 'wait', 'targets'], [{},{}])
     if (type === 'heater_pair_reached') {
       doc.deleteIn(['steps', selected.value, 'wait', 'seconds'])
       doc.deleteIn(['steps', selected.value, 'wait', 'tolerance'])
     }
   })
+}
+function addHeaterTarget() {
+  if (heaterTargets.value.length>=4) return
+  mutate(doc => {
+    const path:Path=['steps',selected.value,'wait','targets']
+    if (!doc.hasIn(path)) setValue(doc,path,[])
+    doc.addIn(path,{})
+  })
+}
+function removeHeaterTarget(index:number) {
+  if (heaterTargets.value.length>1) mutate(doc=>doc.deleteIn(['steps',selected.value,'wait','targets',index]))
 }
 function add(type: string, position?: string) {
   mutate(doc => doc.addIn(['steps'], { id: uniqueId(doc, type), type, params: position ? { position } : {}, enabled: true, on_error: 'stop' }))
@@ -211,7 +227,17 @@ const localErrors = computed(() => {
       }
     } else if (s.enabled !== false && s.type === 'emergency_stop') bottleSequence.clear()
     if (['heater_pair_stable','heater_pair_reached'].includes(s.wait?.type || '')) {
-      for (let i = 0; i < 2; i++) errors.push(...fieldErrors(heaterStableTargetFields, s.wait?.targets?.[i] || {}))
+      const targets=s.wait?.targets || []
+      if (!Array.isArray(targets) || targets.length<1 || targets.length>4) errors.push('共同等待需要 1–4 台加热器')
+      else {
+        const chosen=new Set<string>()
+        for (const target of targets) {
+          errors.push(...fieldErrors(heaterStableTargetFields,target))
+          if (chosen.has(target.device_id)) errors.push('共同等待不能重复选择同一加热器')
+          chosen.add(target.device_id)
+          if (devicesLoaded.value && !devicesFor('heater').some(d=>d.value===target.device_id)) errors.push(`等待引用未知设备 ${target.device_id}`)
+        }
+      }
     }
     if (typeof s.id !== 'string' || !s.id.trim() || ids.has(s.id)) errors.push('步骤 ID 为空或重复')
     ids.add(s.id)

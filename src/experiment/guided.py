@@ -25,6 +25,7 @@ from src.experiment.guided_turntable import GuidedTurntable
 from src.experiment.guided_collection import GuidedCollection
 from src.experiment.collection_layout import collection_plan
 from src.experiment.experiment_logger import ExperimentLogger
+from src.experiment.feed_timing import feed_motion_seconds
 from src.experiment.parser import parse_experiment_data
 from src.devices.syringe_commands import SyringeCommand
 from src.utils.runtime_paths import data_path
@@ -46,7 +47,7 @@ class GuidedInitialization(BaseModel):
         return self
 
 
-class GuidedRequest(BaseModel):
+class GuidedConditions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     experiment_name: str
 
@@ -60,13 +61,9 @@ class GuidedRequest(BaseModel):
             raise ValueError("实验名称须为 1–80 个字符")
         return value
 
-    # A/B temperatures, A/B volumes, reaction temperature, holding minutes.
-    axes: list[list[float]] = Field(min_length=6, max_length=7)
     # Missing mode preserves the meaning of legacy six-axis clients.
     microwave_mode: Literal["auto_power", "constant_rate", "manual_power"] = "auto_power"
     repeats: int = Field(default=1, ge=1, le=200)
-    speed_a: int = Field(default=100, ge=5, le=5000)
-    speed_b: int = Field(default=100, ge=5, le=5000)
     product_port: Literal["NO"] = "NO"
     drain_flow: float = Field(ge=0.01, le=9999)
     product_drain_seconds: float = Field(ge=0.1, le=9999)
@@ -84,35 +81,31 @@ class GuidedRequest(BaseModel):
     cooling_timeout: float = Field(default=3600, gt=0, le=7200)
     syringe_timeout: float = Field(default=120, gt=0, le=3600)
     plumbing_confirmed: bool = False
-    prime_volume_a: float = Field(default=2, gt=0, le=5)
-    prime_volume_b: float = Field(default=2, gt=0, le=5)
     prime_heat_minutes: float = Field(ge=0, le=1440)
     prime_cycles: int = Field(default=2, ge=1, le=10)
     prime_drain_seconds: float = Field(ge=0.1, le=9999)
     prime_drain_flow: float = Field(ge=0.01, le=9999)
     reactor_available_ml: float = Field(gt=0)
-    source_available_a_ml: float = Field(gt=0)
-    source_available_b_ml: float = Field(gt=0)
     waste_available_ml: float = Field(gt=0)
     priming_confirmed: bool = False
-    initialization_a: GuidedInitialization
-    initialization_b: GuidedInitialization
     initialization_confirmed: bool = False
     priming_batch_id: str | None = None
 
     @model_validator(mode="after")
     def check_axes(self):
         hold_seconds(self.prime_heat_minutes)
-        expected_axes = 6 if self.microwave_mode == "auto_power" else 7
+        count_lanes = len(self.lane_numbers)
+        reaction = 2 * count_lanes
+        expected_axes = reaction + (2 if self.microwave_mode == "auto_power" else 3)
         if len(self.axes) != expected_axes:
             raise ValueError(f"{self.microwave_mode} 需要 {expected_axes} 项实验条件")
         if self.microwave_mode == "constant_rate":
             if self.heating_timeout < 15:
                 raise ValueError("恒速率到温超时须至少容纳15秒稳定时间")
-            for minutes in self.axes[6]:
+            for minutes in self.axes[reaction+2]:
                 ramp_seconds(minutes)
         if self.microwave_mode == "manual_power":
-            if any(not 0 <= value <= 100 or value != int(value) for value in self.axes[6]):
+            if any(not 0 <= value <= 100 or value != int(value) for value in self.axes[reaction+2]):
                 raise ValueError("手动功率须为0–100的整数百分比")
         count = self.repeats
         for index, values in enumerate(self.axes):
@@ -120,29 +113,28 @@ class GuidedRequest(BaseModel):
                 raise ValueError("每项条件须包含 1–200 个数值")
             if len(values) != len(set(values)):
                 raise ValueError("同一条件不能重复数值；请使用重复次数")
-            if any(v < 0 or (v == 0 and index in (2, 3) and not self.inactive_volume(index)) for v in values):
+            if any(v < 0 or (v == 0 and count_lanes <= index < reaction and not self.inactive_volume(index)) for v in values):
                 raise ValueError("进样量须大于零，温度和时间不能为负")
             count *= len(values)
             if count > 200:
                 raise ValueError("整批最多 200 组")
-        if max(self.axes[5]) > 1440:
+        if max(self.axes[reaction+1]) > 1440:
             raise ValueError("单组保温时间最多 1440 分钟")
-        if any(value != int(value) for value in self.axes[4]):
+        if any(value != int(value) for value in self.axes[reaction]):
             raise ValueError("微波目标温度必须为整数℃")
-        for minutes in self.axes[5]:
+        for minutes in self.axes[reaction+1]:
             hold_seconds(minutes)
         if self.clean_volume > self.reactor_available_ml:
             raise ValueError("每次清洗液量超出反应仪现场确认的可用容积")
-        total = self.prime_cycles * (self.prime_volume_a + self.prime_volume_b)
+        total = self.prime_cycles * sum(self.prime_volumes)
         if total > self.reactor_available_ml:
             raise ValueError("累计预充量超出反应仪现场确认的可用容积")
         rows = self.rows()
-        if any(row[2]+row[3] > self.reactor_available_ml for row in rows):
+        if any(sum(row[count_lanes:reaction]) > self.reactor_available_ml for row in rows):
             raise ValueError("正式单组总进样量超出反应仪可用容积")
-        for i, (volume, available) in enumerate(((self.prime_volume_a, self.source_available_a_ml),
-                                                (self.prime_volume_b, self.source_available_b_ml))):
-            if volume * self.prime_cycles + sum(row[i+2] for row in rows) > available:
-                raise ValueError(f"前驱体 {i+1} 可用量不足以完成预充及整批进料")
+        for i, (volume, available) in enumerate(zip(self.prime_volumes, self.available_volumes)):
+            if volume * self.prime_cycles + sum(row[i+count_lanes] for row in rows) > available:
+                raise ValueError(f"前驱体 {self.lane_numbers[i]} 可用量不足以完成预充及整批进料")
         if total + len(rows) * self.clean_volume * self.clean_cycles > self.waste_available_ml:
             raise ValueError("废液瓶可用容量不足以容纳预充及整批清洗废液")
         return self
@@ -155,6 +147,68 @@ class GuidedRequest(BaseModel):
 
     def rows(self):
         return [list(row) for row in itertools.product(*self.axes) for _ in range(self.repeats)]
+
+
+class GuidedRequest(GuidedConditions):
+    axes: list[list[float]] = Field(min_length=6, max_length=7)
+    speed_a: int = Field(default=100, ge=5, le=5000)
+    speed_b: int = Field(default=100, ge=5, le=5000)
+    prime_volume_a: float = Field(default=2, gt=0, le=5)
+    prime_volume_b: float = Field(default=2, gt=0, le=5)
+    source_available_a_ml: float = Field(gt=0)
+    source_available_b_ml: float = Field(gt=0)
+    initialization_a: GuidedInitialization
+    initialization_b: GuidedInitialization
+
+    lane_numbers = property(lambda self: (1, 2))
+    speeds = property(lambda self: (self.speed_a, self.speed_b))
+    prime_volumes = property(lambda self: (self.prime_volume_a, self.prime_volume_b))
+    available_volumes = property(lambda self: (self.source_available_a_ml, self.source_available_b_ml))
+    initializations = property(lambda self: (self.initialization_a, self.initialization_b))
+
+
+class GuidedLane(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    temperatures: list[float] = Field(min_length=1, max_length=200)
+    volumes_ml: list[float] = Field(min_length=1, max_length=200)
+    speed_hz: int = Field(ge=5, le=5000)
+    prime_volume_ml: float = Field(gt=0, le=5)
+    available_ml: float = Field(gt=0)
+    initialization: GuidedInitialization
+
+
+class GuidedMultiRequest(GuidedConditions):
+    lanes: dict[Literal['A', 'B', 'C', 'D'], GuidedLane] = Field(min_length=1, max_length=4)
+    reaction_axes: list[list[float]] = Field(min_length=2, max_length=3)
+
+    @property
+    def ordered_lanes(self):
+        return [self.lanes[key] for key in sorted(self.lanes)]
+
+    @property
+    def lane_numbers(self):
+        return ['ABCD'.index(key) + 1 for key in sorted(self.lanes)]
+
+    @property
+    def axes(self):
+        return ([lane.temperatures for lane in self.ordered_lanes]
+                + [lane.volumes_ml for lane in self.ordered_lanes] + self.reaction_axes)
+
+    speeds = property(lambda self: [lane.speed_hz for lane in self.ordered_lanes])
+    available_volumes = property(lambda self: [lane.available_ml for lane in self.ordered_lanes])
+    prime_volumes = property(lambda self: [lane.prime_volume_ml for lane in self.ordered_lanes])
+    initializations = property(lambda self: [lane.initialization for lane in self.ordered_lanes])
+
+    def group_recipe(self, row, batch_id, index, config):
+        data = recipe(row, self, batch_id, index)
+        pair = next(step for step in data['steps'] if step['id'] == 'feed_both')
+        feeds = pair['params']['feeds']
+        if len(feeds) == 1:
+            pair.update(type='syringe_pump.dispense', params=feeds[0])
+        data['metadata']['lane_conditions'] = {
+            key: dict(temperature=row[i], volume_ml=feed['volume'], hold_offset_seconds=None)
+            for i, (key, feed) in enumerate(zip(sorted(self.lanes), feeds))}
+        return data
 
 
 def hold_seconds(minutes):
@@ -186,7 +240,7 @@ def priming_signature(spec):
     fields["priming_protocol"] = "cooling100_four_ring_collection_v9"
     fields["devices"] = [device.to_dict() for group in (config.syringe_pumps, config.valves,
         config.pumps, config.microwaves, config.heaters, config.turntables) for device in group
-        if device.device_id in tuple(t.collection_peer for t in config.turntables if t.collection_axis == "rotation") + ("syringe_pump1", "syringe_pump2", "valve1", "pump1", "microwave1", "heater1", "heater2", "turntable1")]
+        if device.device_id in tuple(t.collection_peer for t in config.turntables if t.collection_axis == "rotation") + ("valve1", "pump1", "microwave1", "turntable1") + tuple(f"{prefix}{n}" for n in spec.lane_numbers for prefix in ("heater", "syringe_pump"))]
     return hashlib.sha256(json.dumps(fields, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
@@ -198,22 +252,22 @@ def priming_recipe(spec, batch_id):
     # Check temperature without starting microwave output; hot residual liquid is unsafe to drain.
     add("prime_temperature", "wait", wait=dict(type="microwave_temperature_below",
         device_id="microwave1", target_temperature=100, timeout=spec.cooling_timeout))
-    for n, initialization in enumerate((spec.initialization_a, spec.initialization_b), 1):
+    for n, initialization in zip(spec.lane_numbers, spec.initializations):
         add(f"prime_initialize_{n}", "syringe_pump.initialize",
             dict(device_id=f"syringe_pump{n}", confirm=True, timeout=spec.syringe_timeout,
                  **initialization.model_dump()))
     # Prime with the first group's heated precursors, retaining heat for formal feeding.
-    for n in (0, 1):
+    for i, number in enumerate(spec.lane_numbers):
+        n = number - 1
         add(f"prime_heat_{n}_set", "heater.set_temperature",
-            dict(device_id=f"heater{n+1}", temperature=spec.axes[n][0]))
+            dict(device_id=f"heater{n+1}", temperature=spec.axes[i][0]))
         add(f"prime_heat_{n}_start", "heater.start", dict(device_id=f"heater{n+1}"))
     add("prime_heat_both_reached", "wait", wait=dict(type="heater_pair_reached",
-        targets=[dict(device_id=f"heater{n+1}", target_temperature=spec.axes[n][0]) for n in (0, 1)],
+        targets=[dict(device_id=f"heater{number}", target_temperature=spec.axes[i][0]) for i, number in enumerate(spec.lane_numbers)],
         timeout=spec.precursor_timeout))
     add("prime_heat_duration", "wait", wait=dict(type="duration",
         seconds=hold_seconds(spec.prime_heat_minutes)))
-    for n, (volume, speed) in enumerate(((spec.prime_volume_a, spec.speed_a),
-                                       (spec.prime_volume_b, spec.speed_b)), 1):
+    for n, (volume, speed) in zip(spec.lane_numbers, zip(spec.prime_volumes, spec.speeds)):
         for cycle in range(1, spec.prime_cycles+1):
             params = dict(device_id=f"syringe_pump{n}", volume=volume, unit="mL",
                           speed=speed, timeout=spec.syringe_timeout)
@@ -231,11 +285,13 @@ def priming_recipe(spec, batch_id):
                 metadata=dict(batch_id=batch_id, experiment_name=spec.experiment_name, run_kind="priming", condition_id="PRIMING",
                               notes="前驱体预充维护记录，非正式样品，不用于表征或 planner 反馈",
                               priming_signature=priming_signature(spec),
-                              theoretical_volume_ml=(spec.prime_volume_a+spec.prime_volume_b)*spec.prime_cycles,
+                              theoretical_volume_ml=sum(spec.prime_volumes)*spec.prime_cycles,
                               drain_seconds=seconds, waste_port=waste))
 
 
 def recipe(row, spec: GuidedRequest, batch_id, index):
+    count_lanes = len(spec.lane_numbers)
+    reaction = count_lanes * 2
     steps = []
 
     def add(step_id, action, params=None, wait=None):
@@ -258,48 +314,50 @@ def recipe(row, spec: GuidedRequest, batch_id, index):
                  timeout=seconds + 60))
         add(step_id + "_stop", "pump.stop_channel", dict(device_id="pump1", channel=channel))
 
-    for n in (0, 1):
+    for i, number in enumerate(spec.lane_numbers):
+        n = number - 1
         did = f"heater{n+1}"
-        add(f"heat_{n}_set", "heater.set_temperature", dict(device_id=did, temperature=row[n]))
+        add(f"heat_{n}_set", "heater.set_temperature", dict(device_id=did, temperature=row[i]))
         add(f"heat_{n}_start", "heater.start", dict(device_id=did))
     add("heat_both_stable", "wait", wait=dict(type="heater_pair_stable",
-        targets=[dict(device_id=f"heater{n+1}", target_temperature=row[n]) for n in (0, 1)],
+        targets=[dict(device_id=f"heater{number}", target_temperature=row[i]) for i, number in enumerate(spec.lane_numbers)],
         tolerance=5, seconds=30, timeout=spec.precursor_timeout))
     feeds = []
-    for n, speed in enumerate((spec.speed_a, spec.speed_b)):
-        feed = dict(device_id=f"syringe_pump{n+1}", volume=row[n+2], unit="mL",
+    for i, (number, speed) in enumerate(zip(spec.lane_numbers, spec.speeds)):
+        n = number - 1
+        feed = dict(device_id=f"syringe_pump{n+1}", volume=row[count_lanes+i], unit="mL",
                     speed=speed, timeout=spec.syringe_timeout)
         add(f"aspirate_{n}", "syringe_pump.aspirate", feed)
         feeds.append(feed)
     add("feed_both", "syringe_pair.dispense", dict(feeds=feeds))
-    seconds = hold_seconds(row[5])
+    seconds = hold_seconds(row[reaction+1])
     # Cover retained HMI slot selections; the host owns the actual hold and stop.
-    ramp = ramp_seconds(row[6]) if spec.microwave_mode == "constant_rate" else 0
+    ramp = ramp_seconds(row[reaction+2]) if spec.microwave_mode == "constant_rate" else 0
     guard = ramp + math.ceil(spec.heating_timeout) + seconds + 60
     if guard > 99*3600 + 59*60 + 59:
         raise ValueError("阶段时间加设备保护计时超出99小时59分59秒")
-    segment = dict(heating_temperature=row[4], target_temperature=row[4], holding_temperature=row[4],
+    segment = dict(heating_temperature=row[reaction], target_temperature=row[reaction], holding_temperature=row[reaction],
                    hours=guard//3600, minutes=guard%3600//60, seconds=guard%60)
     if spec.microwave_mode == "constant_rate":
         segment.update(ramp_hours=ramp//3600, ramp_minutes=ramp%3600//60, ramp_seconds=ramp%60)
     if spec.microwave_mode == "manual_power":
-        segment.update(heating_power_percent=int(row[6]), holding_power_percent=int(row[6]), holding_deviation=0)
+        segment.update(heating_power_percent=int(row[reaction+2]), holding_power_percent=int(row[reaction+2]), holding_deviation=0)
     config_action = "microwave.configure_manual" if spec.microwave_mode == "manual_power" else f"microwave.configure_{spec.microwave_mode}"
     add("microwave_config", config_action, dict(device_id="microwave1",
         segments=[dict(segment=n, **segment) for n in range(1, 6)]))
     add("microwave_start", "microwave.start", dict(device_id="microwave1", mode=spec.microwave_mode),
         dict(type="microwave_temperature_reached", device_id="microwave1",
-             target_temperature=row[4], tolerance=5, seconds=15, minimum_seconds=ramp,
+             target_temperature=row[reaction], tolerance=5, seconds=15, minimum_seconds=ramp,
              timeout=ramp + spec.heating_timeout))
     add("hold", "wait", wait=dict(type="microwave_monitored_hold", device_id="microwave1", seconds=seconds,
-        target_temperature=row[4], tolerance=5, hold_mode="timed", timeout=max(1, seconds)))
+        target_temperature=row[reaction], tolerance=5, hold_mode="timed", timeout=max(1, seconds)))
     add("microwave_stop", "microwave.stop", dict(device_id="microwave1"))
     cool = dict(type="microwave_temperature_below", device_id="microwave1",
                 target_temperature=100, timeout=spec.cooling_timeout)
     add("cool_before_collection", "wait", wait=cool)
     add("recheck_temperature", "wait", wait=cool)
     add("product_route", "valve.switch", dict(device_id="valve1", position=spec.product_port))
-    pump("collect_product", 4, row[2]+row[3], spec.drain_flow, spec.drain_direction,
+    pump("collect_product", 4, sum(row[count_lanes:reaction]), spec.drain_flow, spec.drain_direction,
          spec.product_drain_seconds)
     waste = "NC"
     for cycle in range(spec.clean_cycles):
@@ -312,11 +370,11 @@ def recipe(row, spec: GuidedRequest, batch_id, index):
         batch_id=batch_id, experiment_name=spec.experiment_name, condition_id=f"C{index//spec.repeats+1:03d}", sample_index=index+1,
         guided_parameters=row, product_port=spec.product_port,
         microwave_mode=spec.microwave_mode, microwave_ramp_seconds=ramp or None,
-        microwave_power_percent=int(row[6]) if spec.microwave_mode == "manual_power" else None,
+        microwave_power_percent=int(row[reaction+2]) if spec.microwave_mode == "manual_power" else None,
         bottle_number=index+1, collection_device_id="turntable1",
         collection_status="pending",
         microwave_hold_policy=dict(hold_mode="timed", tolerance=5, stable_seconds=15, excursion="continue_timing"),
-        theoretical_product_volume_ml=row[2]+row[3],
+        theoretical_product_volume_ml=sum(row[count_lanes:reaction]),
         product_drain_seconds=spec.product_drain_seconds, clean_drain_seconds=spec.clean_drain_seconds,
         recipe_file=f"output/guided_batches/plans/{batch_id}.json", recipe_group=index+1))
 
@@ -331,21 +389,33 @@ def compile_plan(spec, batch_id="preview"):
     config = ConfigManager().load()
     validate_fixed_channels(config, spec)
     collection = collection_plan(config, len(spec.rows()))
-    for i, did in enumerate(("heater1", "heater2")):
+    for i, n in enumerate(spec.lane_numbers):
+        did = f"heater{n}"
         heater = next((h for h in config.heaters if h.device_id == did and h.enabled), None)
         if heater is None or any(not heater.min_temperature <= t <= heater.max_temperature for t in spec.axes[i]):
             raise ValueError(f"{did} 未配置或温度超出设备范围")
     microwave = next((m for m in config.microwaves if m.device_id == "microwave1" and m.enabled), None)
-    if microwave is None or max(spec.axes[4]) > microwave.max_temperature:
+    if microwave is None or max(spec.axes[2*len(spec.lane_numbers)]) > microwave.max_temperature:
         raise ValueError("微波温度超出已配置设备范围")
-    for i, did in enumerate(("syringe_pump1", "syringe_pump2")):
+    for i, n in enumerate(spec.lane_numbers):
+        did = f"syringe_pump{n}"
         pump = next((p for p in config.syringe_pumps if p.device_id == did and p.enabled), None)
-        if pump is None or max(max(spec.axes[i+2]), (spec.prime_volume_a, spec.prime_volume_b)[i]) > pump.capacity_ml:
+        if pump is None or max(max(spec.axes[i+len(spec.lane_numbers)]), spec.prime_volumes[i]) > pump.capacity_ml:
             raise ValueError(f"{did} 未配置或进样量超出额定容量")
-        code = (spec.initialization_a, spec.initialization_b)[i].initialization_code
+        code = spec.initializations[i].initialization_code
         if ((code == 0 or 10 <= code <= 40) and pump.capacity_ml < 2.5
                 or code == 1 and pump.capacity_ml < 0.5):
             raise ValueError(f"{did} 初始化代码不适用于当前注射器容量")
+        for volume in [spec.prime_volumes[i], *spec.axes[i+len(spec.lane_numbers)]]:
+            if volume == 0:  # Legacy single-feed requests retain a zero inactive axis.
+                continue
+            try:
+                motion = feed_motion_seconds(volume, pump.capacity_ml, spec.speeds[i])
+            except ValueError as exc:
+                raise ValueError(f"{did}：{exc}") from exc
+            if motion > spec.syringe_timeout:
+                raise ValueError(f"{did} 预充或正式进料 {volume:g} mL 预计运动 {motion} 秒，"
+                                 f"超过泵超时 {spec.syringe_timeout:g} 秒，请提高速度或减小单次剂量")
     recipes = [spec.group_recipe(row, batch_id, i, config) for i, row in enumerate(spec.rows())]
     for data, location in zip(recipes, collection["bottle_locations"]):
         data["metadata"].update({key: value for key, value in location.items()
@@ -476,7 +546,7 @@ class GuidedBatch:
             finalization=dict(status="pending", error=None),
             turntable=dict(device_id="turntable1", current_bottle=None, target_bottle=1,
                            operation="pending", status=None), turntable_events=[],
-            priming=dict(status="pending", signature=priming_signature(spec), completed_cycles=[0, 0]),
+            priming=dict(status="pending", signature=priming_signature(spec), completed_cycles=[0] * len(spec.lane_numbers)),
             plan_file=f"plans/{self.batch_id}.json")
 
     @property
@@ -559,8 +629,8 @@ class GuidedBatch:
             result["progress"]["activity"] = guided_activity(self.executor._activity_step, p.activity)
         if p:
             labels = {"dispense_A": "A 路进液", "dispense_B": "B 路进液", "feed_interval": "等待第二路进液",
-                      "feed_both": "两路前驱体进料", "microwave_config": "设置微波反应温度",
-                "heat_both_stable": "等待两路温度稳定",
+                      "feed_both": "初始端进料", "microwave_config": "设置微波反应温度",
+                "heat_both_stable": "等待参与端温度稳定",
                 "microwave_start": "微波升温", "hold": "反应保温", "microwave_stop": "停止微波",
                 "cool_before_collection": "等待反应液满足设定降温条件",
                 "recheck_temperature": "收取前复查温度", "product_route": "切向产物出口",
@@ -576,23 +646,23 @@ class GuidedBatch:
             if p.step_id.startswith("prime_"):
                 parts = p.step_id.split("_")
                 prime_labels = {"prime_temperature": "预充前检查反应液温度",
-                    "prime_initialize_1": "初始化注射泵 A", "prime_initialize_2": "初始化注射泵 B",
+                    **{f"prime_initialize_{i}": f"初始化注射泵 {lane}" for i, lane in enumerate("ABCD", 1)},
                     "prime_heat_duration": "到温后按设定时长脱气",
-                    "prime_heat_both_reached": "等待两路达到各自目标温度，随后计时脱气",
-                    "prime_heat_both_stable": "等待两路温度稳定，随后计时脱气",
+                    "prime_heat_both_reached": "等待参与端达到各自目标温度，随后计时脱气",
+                    "prime_heat_both_stable": "等待参与端温度稳定，随后计时脱气",
                     **{f"prime_heat_{n}_{action}": f"预充前{verb}前驱体 {name}"
-                       for n, name in enumerate(("A", "B"))
+                       for n, name in enumerate("ABCD")
                        for action, verb in (("set", "设置温度："), ("start", "开始加热："))},
                     "prime_waste_route": "切向废液端", "prime_recheck_temperature": "排液前复查温度",
                     "prime_drain": "预充排废液", "prime_drain_stop": "停止预充排液"}
                 result["progress"]["step_label"] = prime_labels.get(p.step_id, label)
-                if p.step_id in ("prime_initialize_1", "prime_initialize_2"):
+                if p.step_id.startswith("prime_initialize_"):
                     result["progress"]["device_id"] = "syringe_pump" + parts[2]
                 elif p.step_id in ("prime_heat_both_reached", "prime_heat_both_stable", "prime_heat_duration"):
-                    result["progress"]["device_id"] = "heater1 / heater2"
+                    result["progress"]["device_id"] = " / ".join(f"heater{n}" for n in self.spec.lane_numbers)
                 elif p.step_id.startswith("prime_heat_"):
                     result["progress"]["device_id"] = f"heater{int(parts[2])+1}"
-                elif len(parts) == 4 and parts[1] in ("1", "2"):
+                elif len(parts) == 4 and parts[1] in ("1", "2", "3", "4"):
                     result["progress"].update(device_id="syringe_pump"+parts[1], cycle=int(parts[2]),
                         step_label=f"注射泵{parts[1]} 第{parts[2]}次 " + ("吸取" if parts[3] == "aspirate" else "排出"))
                 elif p.step_id.startswith("prime_drain"):
@@ -666,7 +736,7 @@ class GuidedBatch:
 
     async def pumps_stopped(self):
         from src.experiment.turntable_sequence import verify_collection_pumps
-        await verify_collection_pumps(self.dm)
+        await verify_collection_pumps(self.dm, lane_numbers=self.spec.lane_numbers)
 
     async def waste_route(self):
         while True:
@@ -854,7 +924,7 @@ class GuidedBatch:
                 if self.stopping or self.engine.state != ExperimentState.COMPLETED or run.persistence_status == "error" or self.persistence_failure:
                     raise RuntimeError(self.executor.last_error or "预充停止、失败或记录保存失败")
                 self.record["priming"]["status"] = "completed"
-                self.record["priming"]["completed_cycles"] = [self.spec.prime_cycles]*2
+                self.record["priming"]["completed_cycles"] = [self.spec.prime_cycles]*len(self.spec.lane_numbers)
                 self.save()
                 if self.prime_only:
                     self.record["phase"] = "ready"
@@ -897,11 +967,15 @@ class GuidedBatch:
                 group = dict(index=i+1, parameters=data["metadata"]["guided_parameters"],
                     run_id=run.run_id, sample_id=run.metadata.get("sample_id"), state="running",
                     bottle_number=i+1, collection_status="pending",
-                    **{key: data["metadata"][key] for key in ("collection_ring", "ring_bottle_number", "collection_device_id", "collection_platform_id")
+                    **{key: data["metadata"][key] for key in ("collection_ring", "ring_bottle_number", "collection_device_id", "collection_platform_id", "lane_conditions")
                        if key in data["metadata"]})
                 self.record["groups"].append(group)
                 self.save()
                 await self.engine.wait_finished()
+                if "lane_conditions" in group:
+                    for step in run.steps:
+                        if step.get("step_id") == "hold":
+                            group["hold_feed"] = (step.get("device_result") or {}).get("hold_feed", [])
                 group["state"] = self.engine.state.value
                 group["persistence_status"] = run.persistence_status
                 group["persistence_errors"] = run.persistence_errors
@@ -1006,7 +1080,7 @@ class GuidedBatch:
                 self.record["priming"]["completed_cycles"] = [sum(
                     s.get("step_id", "").startswith(f"prime_{n}_") and
                     s.get("step_id", "").endswith("_dispense") and s.get("status") == "completed"
-                    for s in run.steps) for n in (1, 2)]
+                    for s in run.steps) for n in self.spec.lane_numbers]
         try:
             self.save()
         except Exception:
@@ -1088,7 +1162,8 @@ class GuidedBatch:
     async def _stop_priming_devices(self):
         """Failure stops both syringe pumps, including the not-yet-started one."""
         success = True
-        for did in ("syringe_pump1", "syringe_pump2"):
+        for n in self.spec.lane_numbers:
+            did = f"syringe_pump{n}"
             try:
                 stopped = await asyncio.to_thread(self.dm.syringe(did).stop)
                 success = bool(stopped) and success
@@ -1170,25 +1245,25 @@ async def preflight(dm, spec, owner=None, *, before_initialization=False, turnta
     if not startup_reset and (not state.get("read_ok") or state.get("busy") is not False
             or state.get("work_state") != 0x20 or state.get("motion_blocked")):
         raise ValueError("接样转盘未确认停止，不能开始批次")
-    for devices, ids in ((dm.get_all_heaters(), ("heater1", "heater2")),
+    for devices, ids in ((dm.get_all_heaters(), [f"heater{n}" for n in spec.lane_numbers]),
                          (dm.get_all_pumps(), ("pump1",)),
                          (dm.get_all_microwaves(), ("microwave1",)),
                          (dm.valves, ("valve1",))):
         for did in ids:
             if did not in devices or not devices[did].is_connected():
                 raise ValueError(f"装置 {did} 未配置或未连接")
-    for i in (0, 1):
-        control = dm.syringe(f"syringe_pump{i+1}")
+    for i, n in enumerate(spec.lane_numbers):
+        control = dm.syringe(f"syringe_pump{n}")
         if not control.device.is_connected() or control.owner not in (None, owner):
-            raise ValueError(f"注射泵 {i+1} 未连接或已占用")
+            raise ValueError(f"注射泵 {n} 未连接或已占用")
         state = await asyncio.to_thread(control.read)
         allowed_faults = (0, 7) if before_initialization else (0,)
         if not state.get("read_ok") or state.get("busy") is not False or state.get("fault_code") not in allowed_faults:
-            raise ValueError(f"注射泵 {i+1} 未就绪")
+            raise ValueError(f"注射泵 {n} 未就绪")
         if not before_initialization and (not state.get("initialized") or not state.get("position_trusted") or state.get("position") != 0):
-            raise ValueError(f"注射泵 {i+1} 未确认初始化及可信零位")
-        if max(max(spec.axes[i+2]), (spec.prime_volume_a, spec.prime_volume_b)[i]) > control.config.capacity_ml:
-            raise ValueError(f"进样量超出注射泵 {i+1} 额定容量")
+            raise ValueError(f"注射泵 {n} 未确认初始化及可信零位")
+        if max(max(spec.axes[i+len(spec.lane_numbers)]), spec.prime_volumes[i]) > control.config.capacity_ml:
+            raise ValueError(f"进样量超出注射泵 {n} 额定容量")
     microwave = await asyncio.to_thread(dm.read_microwave_data, "microwave1")
     if (microwave.get("fault_code") != 0 or microwave.get("output_active") is not False
             or microwave.get("control_active") is not False or microwave.get("stop_confirmed") is not True):

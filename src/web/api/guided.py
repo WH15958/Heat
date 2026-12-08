@@ -106,7 +106,7 @@ def active_batch(batch_id):
 
 
 @router.post("/preview")
-async def preview(spec: guided.GuidedRequest):
+async def preview(spec: guided.GuidedRequest | guided.GuidedMultiRequest):
     try:
         recipes = await asyncio.to_thread(guided.compile_plan, spec)
     except ValueError as exc:
@@ -143,7 +143,7 @@ async def history():
 
 
 @router.post("/start")
-async def start(spec: guided.GuidedRequest, request: Request):
+async def start(spec: guided.GuidedRequest | guided.GuidedMultiRequest, request: Request):
     generation = control_generation()
     async with _source_lock:
         check_control_generation(generation)
@@ -167,7 +167,7 @@ async def start(spec: guided.GuidedRequest, request: Request):
 
 
 @router.post("/prime")
-async def prime(spec: guided.GuidedRequest, request: Request):
+async def prime(spec: guided.GuidedRequest | guided.GuidedMultiRequest, request: Request):
     generation = control_generation()
     async with _source_lock:
         check_control_generation(generation)

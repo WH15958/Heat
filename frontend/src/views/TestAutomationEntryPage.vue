@@ -1,11 +1,12 @@
 <template>
-  <TestAutomationPage v-if="setup" />
+  <MultiFeedPage v-if="setup && !legacySetup" />
+  <TestAutomationPage v-else-if="setup" />
   <div v-else class="guided-entry" :class="{'history-mode':history}">
-    <header><div><h2>{{ history ? '实验记录' : '测试自动化' }}</h2><p>{{ history ? '查看批次结果与温度曲线' : '以命名批次保存参数、预充与各组实验记录。' }}</p></div><el-button v-if="history" @click="router.push('/experiment/test')">返回实验入口</el-button></header>
+    <header><div><h2>{{ history ? '实验记录' : '引导式（进化版）' }}</h2><p>{{ history ? '查看批次结果与温度曲线' : '以命名批次保存参数、预充与各组实验记录。' }}</p></div><el-button v-if="history" @click="router.push('/experiment/test')">返回实验入口</el-button></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <section v-if="attention" class="attention"><h3>有正在执行或需要处理的批次</h3><p>{{ current.experiment_name || current.request?.experiment_name || current.batch_id }} · {{ label(current.state) }}</p><p>请先查看进度或处理恢复事项，再开始新批次。本机草稿会保留。</p><el-button type="primary" @click="openCurrent">查看当前批次 / 恢复事项</el-button></section>
     <div v-if="!history" class="entry-grid">
-      <section><span class="entry-icon">＋</span><h3>新建实验</h3><p>填写实验条件，确认预充、收集和清洗参数，生成本批各组实验。</p><el-button type="primary" :disabled="loading||!!error||attention" @click="create">新建实验</el-button><el-button v-if="hasDraft" :disabled="loading||!!error||attention" @click="continueDraft">继续填写草稿</el-button><small v-if="hasDraft">本机有未完成草稿，新建前会询问是否替换。</small></section>
+      <section><span class="entry-icon">＋</span><h3>新建实验</h3><p>选择本批参与的进料端，按七步引导设置实验条件。</p><el-button type="primary" :disabled="loading||!!error||attention" @click="create">新建实验</el-button><el-button v-if="hasDraft" :disabled="loading||!!error||attention" @click="continueDraft">继续填写草稿</el-button><small v-if="hasDraft">本机有未完成草稿，新建前会询问是否替换。</small></section>
       <section><span class="entry-icon">▤</span><h3>历史实验</h3><p>按批次查看完整参数、预充记录、各组结果与曲线，并导出整批记录。</p><el-button @click="router.push({path:'/experiment/test',query:{view:'history'}})">查看历史实验</el-button></section>
     </div>
     <template v-else>
@@ -19,11 +20,11 @@
           <el-alert v-if="finalizationFailed" title="实验组已完成，收尾回零失败；已完成样品记录保留，请检查恢复事项。" type="warning" :closable="false" />
           <el-alert v-if="detail.persistence_status==='error'" title="批次保存失败，请检查记录恢复，不能视为完整归档。" type="error" :closable="false" />
           <el-alert v-if="detailError" :title="detailError" type="warning" :closable="false" />
-          <div class="detail-actions"><el-button type="primary" :loading="reusing" :disabled="loading||!!error||detailLoading||attention||!hasGuidedAxes(reuseRequest)" @click="reuseConditions">复用本批条件新建</el-button><el-button :loading="exporting" :disabled="detailLoading" @click="exportAll">导出整批记录</el-button><el-button @click="router.push({path:'/history',query:{batch_id:detail.batch_id}})">查看记录详情与曲线</el-button></div>
+          <div class="detail-actions"><el-button type="primary" :loading="reusing" :disabled="loading||!!error||detailLoading||attention||!(hasGuidedAxes(reuseRequest)||hasMultiFeedConditions(reuseRequest))" @click="reuseConditions">复用本批条件新建</el-button><el-button :loading="exporting" :disabled="detailLoading" @click="exportAll">导出整批记录</el-button><el-button @click="router.push({path:'/history',query:{batch_id:detail.batch_id}})">查看记录详情与曲线</el-button></div>
           <BatchHistoryCharts :key="detail.batch_id" :batch-id="detail.batch_id" :groups="detail.groups || []" />
-          <details><summary>本批预充 · {{ label(detail.priming?.status || 'pending') }}</summary><p>A {{ detail.priming?.completed_cycles?.[0] || 0 }} 次 / B {{ detail.priming?.completed_cycles?.[1] || 0 }} 次</p><p>记录编号：{{ detail.priming?.run_id || '未生成（可查看下方已关联记录）' }}</p></details>
-          <p v-if="reuseRequest">{{ feedOrderLabel(reuseRequest.feed_order) }} · {{ reuseRequest.feed_anchor==='hold'?'正式保温内进第二路，微波持续运行':'进液完成后加热' }}</p><h4>各组实验</h4><p class="condition-note">以下为设定条件；实际温度与执行过程请查看记录详情与曲线。未执行组展示计划条件。</p><div class="table-scroll"><table><thead><tr><th>组号</th><th>状态</th><th>实验条件</th><th>产物瓶</th><th>收取状态</th><th>样品编号</th><th>记录编号</th></tr></thead><tbody><tr v-for="g in groups" :key="g.index"><td>{{ g.index }}</td><td>{{ label(g.state) }}</td><td class="group-conditions"><small>{{ g.conditionSource }}</small><template v-if="g.parameters"><div>前驱体 A：{{ g.parameters[0] }} ℃ · 进样 {{ g.parameters[2] }} mL</div><div>前驱体 B：{{ g.parameters[1] }} ℃ · 进样 {{ g.parameters[3] }} mL</div><div>微波（{{ microwaveModeLabel(g.microwave_mode) }}）：{{ g.parameters[4] }} ℃ · 保温 {{ g.parameters[5] }} 分钟<span v-if="g.microwave_mode==='constant_rate'&&g.parameters[6]!=null"> · 升温 {{ g.parameters[6] }} 分钟</span><span v-if="g.microwave_mode==='manual_power'&&g.parameters[6]!=null"> · 功率 {{ g.parameters[6] }} %</span></div><div v-if="g.feed_order==='AB_parallel'">A、B 同时进液，完成后升温</div><div v-if="g.feed_order?.length===2">第二路：{{ g.feed_anchor==='hold'?'保温开始后':'第一路进完后' }} {{ g.delay_minutes==null?'未记录':feedClock(Math.round(g.delay_minutes*60)) }}</div></template></td><td>{{ g.bottle_number==null ? '未记录' : collectionLocationLabel(g) }}</td><td>{{ collectionStatusLabel(g.collection_status) }}<p v-if="g.collection_error">{{ g.collection_error }}</p></td><td>{{ g.sample_id || '—' }}</td><td>{{ g.run_id || '尚未生成' }}</td></tr></tbody></table></div>
-          <details v-if="reuseRequest"><summary>本批共用的进料、收集与清洗条件</summary><dl class="common-conditions"><template v-for="field in commonFields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ reuseRequest[field.key] ?? '未记录' }}<template v-if="reuseRequest[field.key]!=null"> {{ field.unit }}</template></dd></template></dl></details>
+          <details><summary>本批预充 · {{ label(detail.priming?.status || 'pending') }}</summary><p v-if="reuseRequest?.feed_order==='multi'">{{ Object.keys(reuseRequest.lanes).sort().map((k,i)=>k+' '+(detail.priming?.completed_cycles?.[i] || 0)+' 次').join(' / ') }}</p><p v-else>A {{ detail.priming?.completed_cycles?.[0] || 0 }} 次 / B {{ detail.priming?.completed_cycles?.[1] || 0 }} 次</p><p>记录编号：{{ detail.priming?.run_id || '未生成（可查看下方已关联记录）' }}</p></details>
+          <p v-if="reuseRequest?.feed_order==='multi'">多路引导实验 · {{ Object.keys(reuseRequest.lanes).sort().join('、') }}</p><p v-else-if="reuseRequest">{{ feedOrderLabel(reuseRequest.feed_order) }} · {{ reuseRequest.feed_anchor==='hold'?'正式保温内进第二路，微波持续运行':'进液完成后加热' }}</p><h4>各组实验</h4><p class="condition-note">以下为设定条件；实际温度与执行过程请查看记录详情与曲线。未执行组展示计划条件。</p><div class="table-scroll"><table><thead><tr><th>组号</th><th>状态</th><th>实验条件</th><th>产物瓶</th><th>收取状态</th><th>样品编号</th><th>记录编号</th></tr></thead><tbody><tr v-for="g in groups" :key="g.index"><td>{{ g.index }}</td><td>{{ label(g.state) }}</td><td class="group-conditions"><small>{{ g.conditionSource }}</small><div v-if="reuseRequest?.feed_order==='multi'">{{ conditionLabel(g.lane_conditions || savedPlan?.recipes?.[g.index-1]?.metadata?.lane_conditions || {}) }}<template v-if="g.parameters"><br>微波（{{ microwaveModeLabel(g.microwave_mode) }}）：{{ g.parameters[Object.keys(reuseRequest.lanes).length*2] }} ℃ · 保温 {{ g.parameters[Object.keys(reuseRequest.lanes).length*2+1] }} 分钟<span v-if="g.microwave_mode!=='auto_power'"> · {{ g.microwave_mode==='manual_power'?'功率':'升温' }} {{ g.parameters[Object.keys(reuseRequest.lanes).length*2+2] }} {{ g.microwave_mode==='manual_power'?'%':'分钟' }}</span></template></div><template v-else-if="g.parameters"><div>前驱体 A：{{ g.parameters[0] }} ℃ · 进样 {{ g.parameters[2] }} mL</div><div>前驱体 B：{{ g.parameters[1] }} ℃ · 进样 {{ g.parameters[3] }} mL</div><div>微波（{{ microwaveModeLabel(g.microwave_mode) }}）：{{ g.parameters[4] }} ℃ · 保温 {{ g.parameters[5] }} 分钟<span v-if="g.microwave_mode==='constant_rate'&&g.parameters[6]!=null"> · 升温 {{ g.parameters[6] }} 分钟</span><span v-if="g.microwave_mode==='manual_power'&&g.parameters[6]!=null"> · 功率 {{ g.parameters[6] }} %</span></div><div v-if="g.feed_order==='AB_parallel'">A、B 同时进液，完成后升温</div><div v-if="g.feed_order?.length===2">第二路：{{ g.feed_anchor==='hold'?'保温开始后':'第一路进完后' }} {{ g.delay_minutes==null?'未记录':feedClock(Math.round(g.delay_minutes*60)) }}</div></template></td><td>{{ g.bottle_number==null ? '未记录' : collectionLocationLabel(g) }}</td><td>{{ collectionStatusLabel(g.collection_status) }}<p v-if="g.collection_error">{{ g.collection_error }}</p></td><td>{{ g.sample_id || '—' }}</td><td>{{ g.run_id || '尚未生成' }}</td></tr></tbody></table></div>
+          <details v-if="reuseRequest"><summary>本批共用的进料、收集与清洗条件</summary><dl class="common-conditions"><template v-for="field in commonFields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ commonValue(field.key) ?? '未记录' }}<template v-if="commonValue(field.key)!=null"> {{ field.unit }}</template></dd></template></dl></details>
           <details v-if="detail.turntable"><summary>转盘与收尾记录</summary><p>最后确认瓶位：{{ collectionLocationLabel({...detail.turntable,bottle_number:detail.turntable.current_bottle}) }} · 目标：{{ turntableBottleLabel(detail.turntable.target_bottle) }}</p><p>收尾：{{ label(detail.finalization?.status || 'pending') }} {{ detail.finalization?.error || '' }}</p><pre>{{ JSON.stringify(detail.turntable_events || [],null,2) }}</pre></details>
           <details><summary>记录编号与关联日志（含预充）</summary><p class="batch-id">批次编号：{{ detail.batch_id }}</p><p v-if="!related.length">尚未找到执行日志；批次参数与检查点仍保留。</p><ul><li v-for="run in related" :key="run.run_id">{{ run.experiment_name || run.run_id }} · {{ label(run.status) }} · {{ run.run_id }}</li></ul></details>
           <details><summary>完整批次参数</summary><pre>{{ JSON.stringify(detail.request, null, 2) }}</pre></details>
@@ -38,8 +39,10 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
+import {multiDraftKey,conditionLabel,hasMultiFeedConditions,multiHistoryDraft} from '../experiment/multiFeed'
 import { ElMessageBox } from 'element-plus'
 import TestAutomationPage from './TestAutomationPage.vue'
+import MultiFeedPage from './MultiFeedPage.vue'
 import BatchHistoryCharts from '../components/BatchHistoryCharts.vue'
 import { collectionLocationLabel } from '../experiment/guidedCollection'
 import { batchExport, batchRunIds, collectionStatusLabel, turntableBottleLabel } from '../experiment/guidedProgress'
@@ -47,6 +50,7 @@ import { hasGuidedAxes, microwaveModeLabel } from '../experiment/guidedHistory'
 import {testHistoryDraft as guidedHistoryDraft,testHistoryGroups as guidedHistoryGroups,testDraftKey,feedClock,feedOrderLabel} from '../experiment/testAutomation'
 const route=useRoute(),router=useRouter()
 const setup=computed(()=>route.query.new==='1'||route.query.resume==='1')
+const legacySetup=computed(()=>route.query.resume==='1' || (setup.value && !!localStorage.getItem(testDraftKey)))
 const history=computed(()=>route.query.view==='history')
 const records=ref<any[]>([]),current=ref<any>({}),detail=ref<any>(null),savedPlan=ref<any>(null),related=ref<any[]>([])
 const loading=ref(false),detailLoading=ref(false),exporting=ref(false),error=ref(''),detailError=ref(''),hasDraft=ref(false)
@@ -54,39 +58,45 @@ const reusing=ref(false)
 const attention=computed(()=>['running','paused'].includes(current.value.state)||!!(current.value.recovery_required||current.value.cleanup_pending||current.value.cleanup_required||current.value.persistence_status==='error'))
 const groups=computed(()=>guidedHistoryGroups(detail.value,savedPlan.value))
 const reuseRequest=computed(()=>detail.value?.request??(savedPlan.value?.batch_id===detail.value?.batch_id?savedPlan.value?.request:null))
-const commonFields=[
- {key:'speed_a',label:'A 进样速度',unit:'脉冲/秒'},{key:'speed_b',label:'B 进样速度',unit:'脉冲/秒'},
+const commonFields=computed(()=>[
+ ...Object.keys(reuseRequest.value?.lanes || {A:null,B:null}).sort().map(key=>({key:'speed_'+key.toLowerCase(),label:key+' 进样速度',unit:'脉冲/秒'})),
  {key:'drain_flow',label:'产物 / 清洗排液流量',unit:'mL/min'},
  {key:'product_drain_seconds',label:'产物排液时间',unit:'秒'},{key:'clean_drain_seconds',label:'清洗排液时间',unit:'秒'},
  {key:'clean_volume',label:'每次清洗进液量',unit:'mL'},{key:'clean_flow',label:'清洗进液流量',unit:'mL/min'},
  {key:'clean_dwell',label:'清洗停留时间',unit:'秒'},{key:'clean_cycles',label:'清洗次数',unit:'次'},
  {key:'turntable_drip_seconds',label:'收集结束后滴液等待',unit:'秒'},
-]
+])
+const commonValue=(key:string)=>reuseRequest.value?.feed_order==='multi' && key.startsWith('speed_') ? reuseRequest.value.lanes[key.slice(6).toUpperCase()]?.speed_hz : reuseRequest.value?.[key]
 const finalizationFailed=computed(()=>detail.value?.finalization?.status==='failed'&&groups.value.length>0&&groups.value.every((g:any)=>g.state==='completed'))
 const labels:Record<string,string>={idle:'未开始',pending:'未执行',running:'运行中',paused:'暂停',completed:'已完成',failed:'失败',stopped:'已停止',interrupted:'中断待确认',ready:'准备就绪'}
 const label=(state:string)=>labels[state]||state||'未知'
 const date=(value:string)=>value?new Date(value).toLocaleString('zh-CN'):'时间未记录'
-function checkDraft(){try{hasDraft.value=!!localStorage.getItem(testDraftKey)}catch{hasDraft.value=false}}
-function continueDraft(){void router.push({path:'/experiment/test',query:{new:'1'}})}
-function openCurrent(){void router.push({path:'/experiment/test',query:{resume:'1'}})}
+function checkDraft(){try{hasDraft.value=!!(localStorage.getItem(multiDraftKey)||localStorage.getItem(testDraftKey))}catch{hasDraft.value=false}}
+function continueDraft(){
+ if(localStorage.getItem(multiDraftKey))void router.push('/experiment/test/multi')
+ else void router.push({path:'/experiment/test',query:{new:'1'}})
+}
+function openCurrent(){void router.push(current.value.request?.feed_order==='multi' ? {path:'/experiment/test/multi',query:{batch_id:current.value.batch_id}} : {path:'/experiment/test',query:{resume:'1'}})}
 async function create(){
  if(loading.value||error.value||attention.value)return
  if(hasDraft.value){try{await ElMessageBox.confirm('将清除本机未完成草稿，开始空白实验。已执行批次记录不受影响。','替换草稿',{type:'warning',confirmButtonText:'新建空白实验',cancelButtonText:'保留草稿'})}catch{return}}
- try{localStorage.removeItem(testDraftKey)}catch{error.value='无法清除本机草稿，请检查浏览器存储。';return}
- continueDraft()
+ try{localStorage.removeItem(testDraftKey);localStorage.removeItem(multiDraftKey)}catch{error.value='无法清除本机草稿，请检查浏览器存储。';return}
+ void router.push('/experiment/test/multi')
 }
 async function reuseConditions(){
  if(reusing.value||loading.value||error.value||detailLoading.value||attention.value||!detail.value)return
  const id=detail.value.batch_id,token=sequence
  reusing.value=true;detailError.value=''
  try{
-  const draft=guidedHistoryDraft(reuseRequest.value,detail.value.experiment_name||reuseRequest.value?.experiment_name||id)
-  if(localStorage.getItem(testDraftKey))await ElMessageBox.confirm('将用本批条件替换本机未完成草稿，旧实验记录保留。','复用历史条件',{type:'warning',confirmButtonText:'替换并填写新实验',cancelButtonText:'保留草稿'})
+  const multi=reuseRequest.value?.feed_order==='multi'
+  const draft=(multi?multiHistoryDraft:guidedHistoryDraft)(reuseRequest.value,detail.value.experiment_name||reuseRequest.value?.experiment_name||id)
+  if(localStorage.getItem(testDraftKey)||localStorage.getItem(multiDraftKey))await ElMessageBox.confirm('将用本批条件替换本机未完成草稿，旧实验记录保留。','复用历史条件',{type:'warning',confirmButtonText:'替换并填写新实验',cancelButtonText:'保留草稿'})
   const {data}=await axios.get('/api/test-automation/current')
   if(token!==sequence||detail.value?.batch_id!==id||setup.value)return
   current.value=data
   if(attention.value){detailError.value='请先处理当前批次或恢复事项，再复用历史条件。';return}
-  localStorage.setItem(testDraftKey,JSON.stringify(draft))
+  localStorage.setItem(multi?multiDraftKey:testDraftKey,JSON.stringify(draft))
+  localStorage.removeItem(multi?testDraftKey:multiDraftKey)
   continueDraft()
  }catch(e){if(e!=='cancel'&&e!=='close')detailError.value='条件复用失败：'+String((e as Error).message||e)}finally{reusing.value=false}
 }

@@ -60,6 +60,8 @@ def enumerate_serial_ports() -> List[SerialPortInfo]:
 
 def build_binding_label(binding, fallback_port: str = "") -> str:
     mode = getattr(binding, "mode", "fixed_port")
+    if mode == "unbound":
+        return "待绑定"
     if mode == "fixed_port":
         return f"固定串口 {fallback_port or '--'}"
 
@@ -91,6 +93,8 @@ def resolve_connection(connection) -> SerialBindingResolution:
     mode = getattr(binding, "mode", "fixed_port") if binding else "fixed_port"
     fallback_to_port = bool(getattr(binding, "fallback_to_port", False)) if binding else False
     label = build_binding_label(binding, fallback_port=port)
+    if mode == "unbound":
+        return _build_unresolved_result(mode, label, "unbound", [], "", False)
     ports = enumerate_serial_ports()
 
     if mode == "fixed_port":

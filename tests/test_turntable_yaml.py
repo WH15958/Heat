@@ -42,7 +42,7 @@ def apparatus(rig, monkeypatch):
     dm.valve_operation = Mock(side_effect=lambda *args, **kwargs: deepcopy(rig.route))
     rig.syringes = {}
     for did in ('syringe_pump1', 'syringe_pump2'):
-        control = SimpleNamespace(owner=None, device=SimpleNamespace(is_connected=lambda: True))
+        control = SimpleNamespace(config=SimpleNamespace(enabled=True, connection=SimpleNamespace(binding=SimpleNamespace(mode="fixed_port"))), owner=None, device=SimpleNamespace(is_connected=lambda: True))
         control.read = Mock(return_value={'read_ok': True, 'busy': False})
         def claim(owner, c=control):
             if c.owner is not None and c.owner is not owner:
@@ -53,6 +53,7 @@ def apparatus(rig, monkeypatch):
             c.owner = None
         control.claim, control.release = claim, release
         rig.syringes[did] = control
+    dm.syringe_pumps = rig.syringes
     dm.syringe = lambda did: rig.syringes[did]
     rig.executor = StepExecutor(dm)
     rig.logger = ExperimentLogger(save_log=False)

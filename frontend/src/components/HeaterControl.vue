@@ -85,6 +85,7 @@ const bindingTagType = computed(() => {
 })
 
 const bindingTagText = computed(() => {
+  if (props.heater.bindingMode === 'unbound') return '待绑定'
   if (props.heater.bindingResolved === false) return '未匹配'
   if (props.heater.bindingError === 'fallback_to_port') return '端口回退'
   return '已匹配'

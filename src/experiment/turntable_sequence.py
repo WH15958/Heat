@@ -8,14 +8,20 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 0.1
 
 
-async def verify_collection_pumps(dm, call=asyncio.to_thread):
+def collection_syringe_ids(dm):
+    return tuple(sorted(did for did, control in dm.syringe_pumps.items()
+                        if control.config.enabled and control.config.connection.binding.mode != 'unbound'))
+
+
+async def verify_collection_pumps(dm, call=asyncio.to_thread, *, lane_numbers=None):
     status = await call(dm.read_pump_status, "pump1")
     for channel in ("3", "4"):
         data = status.get("channels", {}).get(channel, {})
         if (data.get("read_ok") is not True or data.get("running") is not False
                 or data.get("run_status") != "STOP"):
             raise RuntimeError(f"转盘运动前蠕动泵通道 {channel} 未确认停止")
-    for did in ("syringe_pump1", "syringe_pump2"):
+    ids = collection_syringe_ids(dm) if lane_numbers is None else (f"syringe_pump{n}" for n in lane_numbers)
+    for did in ids:
         state = await call(dm.syringe(did).read)
         if state.get("read_ok") is not True or state.get("busy") is not False:
             raise RuntimeError(f"转盘运动前 {did} 未确认停止")
