@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from src.experiment import guided
 from src.experiment.actions import WaitType
 from src.experiment.flexible import FlexibleBatch, MultiFeedRequest
-from src.utils.config import ConfigManager
+from src.utils.config import (ConfigManager, DeviceConnectionConfig, HeaterDeviceConfig,
+                              SerialBindingConfig, SyringePumpConfig, SystemConfig)
 from src.utils.serial_binding import resolve_connection
 from src.web.api.flexible import router
 from test_guided import FakeManager, FakeSyringe, fast_timed_flow, spec
@@ -91,11 +92,10 @@ def test_feed_window_uses_the_batches_pump_timeout():
 def test_pending_ports_never_resolve(monkeypatch):
     from src.utils import serial_binding
     monkeypatch.setattr(serial_binding,'enumerate_serial_ports',lambda: pytest.fail('pending binding scanned ports'))
-    config = ConfigManager().load()
-    for device in [*config.heaters, *config.syringe_pumps]:
-        if device.device_id.endswith(('3','4')):
-            result = resolve_connection(device.connection)
-            assert not result.binding_resolved and not result.resolved_port
+    for port in ('', 'COM3'):
+        connection = DeviceConnectionConfig(port=port, binding=SerialBindingConfig(mode='unbound'))
+        result = resolve_connection(connection)
+        assert not result.binding_resolved and not result.resolved_port
 
 
 @pytest.mark.parametrize('volume,prime,speed', [(2.5, 0.1, 5), (0.1, 2.5, 5), (0.0001, 1, 100)])
@@ -201,7 +201,16 @@ def test_preview_via_normal_endpoint():
     assert res.json()['total_groups']==1
 
 
-def test_live_start_names_unbound_devices_before_preparation():
+def test_live_start_names_unbound_devices_before_preparation(monkeypatch):
+    from src.web.api import flexible
+    config = SystemConfig(
+        heaters=[HeaterDeviceConfig(device_id='heater3', connection=DeviceConnectionConfig(
+            port='', binding=SerialBindingConfig(mode='unbound')))],
+        syringe_pumps=[SyringePumpConfig(device_id='syringe_pump3', connection=DeviceConnectionConfig(
+            port='', binding=SerialBindingConfig(mode='unbound')))])
+    monkeypatch.setattr(flexible.ConfigManager, 'load', lambda self: config)
+    monkeypatch.setattr(flexible.guided, 'create_batch',
+                        lambda *args, **kwargs: pytest.fail('unbound devices reached preparation'))
     api = FastAPI()
     api.include_router(router)
     res = TestClient(api).post('/test-automation/start',json=request('AC','A').model_dump())
