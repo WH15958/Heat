@@ -787,7 +787,9 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 编译计划时按每路预充量及所有正式剂量验证模式 0 的步长分辨率和理论运动秒数，预计超过 syringe_timeout 的动作在设备调用前拒绝。四路历史按参与端数量识别 guided_parameters 的长度；条件复用写入 heat.multi-feed-draft.v1，仅复制可编辑参数，不继承批次编号、确认或预充资格。暂停语义沿用当前反应/接样动作边界，页面显示 pause_pending 并允许取消请求。
 
-现场配置可用串口绑定模式 unbound 注册待到货设备，解析结果始终为待绑定。已有独立桌面数据目录需在其中的 config/system_config.yaml 补入新增的设备条目，原现场指纹需保留。
+2026-12-10现场四路已绑定：heater1–4依次为COM18/16/20/21，VID:PID均1A86:7523、USB位置依次1-3.2/1-3.1/1-3.3/1-3.4，地址均1、9600/8N1；syringe_pump1–4依次为COM13/12/9/8、地址1/0/2/3并按唯一序列号绑定。均禁止端口回退。A/B/C/D设备ID引用不变，新增加热器仅更新配置；后台需重新加载配置，单独refresh_bindings不读取磁盘新增绑定。用户已确认实物检测完成，本轮只读通信不替代完整自动化验收。
+
+后续仍可用串口绑定模式 unbound 注册待到货设备，解析结果始终为待绑定。已有独立桌面数据目录需在其中的 config/system_config.yaml 补入新增的设备条目，原现场指纹需保留。
 
 
 `POST /api/test-automation/timing-simulation` 供进化版的四路时序模拟页使用。请求中的 `lanes` 仅含本批参与端（A–D），每端填写 `capacity_ml`、`volume_ml` 和 `speed_hz`。`hold_offsets_seconds` 省略或为 null 表示初始端，非空整秒列表表示延迟端。另传 `hold_seconds` 和可选的 `margin_seconds`（默认 5 秒）。至少一路初始端，每个延迟端独立占用一条组合轴，按端名排序，最多 200 组。
