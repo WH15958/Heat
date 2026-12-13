@@ -58,13 +58,23 @@
 
 `turntable_sequence.py` 从原 GuidedTurntable 提取所有权、停止代次、动作ID、位置令牌、完成读回和停机确认；原 `GuidedTurntable` 保留薄封装及引导式准备/换瓶/收尾语义。`RecipeTurntable` 增加每次执行的瓶位基准、显式停止后重新回原点和正常静止释放。同步驱动未改动，不新增依赖或驱动后台任务。
 
-启动通过既有资源协调占用所用转盘、两台注射泵和 valve1，手动泵阀写控制仍受实验注册锁保护。每次运动前在编排层新鲜读取 pump1 CH3/CH4、syringe_pump1/2 和 valve1，要求停泵及NC；不发隐式液路命令。占用工作线程取消时等待线程退出并登记结果，再回收资源，避免迟到的占用泄漏。停止代次在等待请求锁前生效；暂停只阻挡下一动作，不中断已发送转盘动作的监督。
+启动通过既有资源协调占用所用转盘、全部已启用且绑定的注射泵和 valve1，手动泵阀写控制仍受实验注册锁保护。每次运动前在编排层新鲜读取 pump1 CH3/CH4、全部收样相关注射泵和 valve1，要求停泵及NC；不发隐式液路命令。占用工作线程取消时等待线程退出并登记结果，再回收资源，避免迟到的占用泄漏。停止代次在等待请求锁前生效；暂停只阻挡下一动作，不中断已发送转盘动作的监督。
 
 正常结束新鲜确认静止后释放，不额外停止或回原点；状态未知时尝试停机并报告清理失败。运动/停止未确认保留转盘和液路占用，复用 PersistentExperimentEngine 的持久化恢复锁。STOP可在液路检查失败后执行，失败不重发运动。
 
 步骤 `device_result` 包含 `operation/from_bottle/to_bottle/target_position`、控制器摘要、动作ID及停止结果；REST/WS `activity.devices` 保留当前/目标瓶号和停止状态。复用 run_id/sample_id；动作不新增样品记录或收取完成声明。设备REST接口保持不变，保存/预览/校验仅访问源码和配置。
 
 验证入口：`tests/test_turntable_yaml.py`、原引导式转盘测试及 `frontend/tests/turntableAutomation.test.ts`。生产构建输出隔离到 `output/turntable-yaml-build`；最初源码交付不覆盖现场静态资源、不启动硬件；用户于2026-10-26追加授权打包，最新源码和重新构建前端已纳入0.1.4安装包，详见 desktop_app.md。
+
+## 本轮全项目审查修复（2026-12-13）
+
+恢复与历史接口现在会校验文件名、内部 ID、运行 ID 和必要结构。原始日志不可读、身份不一致或结构损坏时返回 `503`，不会静默当作空历史，也不会继续删除或覆盖不确定的记录。相关错误由 Web 层转换为明确的存储不可用响应，调用方应保留原文件并等待维护或重试。
+
+普通 YAML 终态持久化继续沿用 `PersistentExperimentEngine` 的恢复记录。设备清理、样品记录和运行日志分别记录结果。桌面明确退出时会重试尚未成功的终态写入，使用原有 `run_id` 和结果，不重放实验动作。恢复记录在此前失败时保持 `recovery_required`，只有清理确认和必要日志完整保存后才可转为正常。
+
+四路收样保护使用 DeviceManager 中已注册、启用且绑定模式不是 `unbound` 的全部注射泵。每次运动前逐台读取并确认空闲，任一泵缺失、失联或读取失败都会阻止收样动作。普通引导批次仍只检查本批显式参与端。
+
+前端 `GuidedEntryPage`、`MultiFeedPage`、历史页和 Campaign 页均使用请求代次或运行身份核对，迟到响应不会覆盖当前页面。两个引导入口继续共享部分表单工具，较大的组件拆分和统一异步请求管理留作后续设计。
 
 面向人类开发者与维护者。  
 如果你是 AI / 自动化协作者，请先读 [../context/PROJECT_CONTEXT.md](../context/PROJECT_CONTEXT.md)。
@@ -651,7 +661,7 @@ GuidedRequest 新增 `prime_volume_a/b`（默认各 2 mL，须不超过实际泵
 
 批次 checkpoint 新增 `phase`（preparing / priming / ready / experiments / indexing / finishing）和 `priming`（状态、SHA256 签名、已完成循环、步骤设备结果、run_id、持久化状态、失败停机确认）。计划快照包含独立 priming recipe。签名覆盖完整实验参数及固定设备配置，排除确认标志和批次 ID；正式启动前再次只读检查连接、故障、零位及输出停机状态。签名不符拒绝启动；设备状态异常会失效结果并设置恢复锁。
 
-预充复用同步设备驱动、现有 StepExecutor、ExperimentEngine、资源预留和日志；不新增设备动作或 YAML 动作类型。一键启动的预充成功后自动进入 experiments，保留所有权；只有单独调用 /prime 的批次进入 paused/ready，其普通 resume 被拒绝，必须调用 start。失败会停止两台注射泵（含未启动那台）及排液通道；任何 False 或停机异常保留未确认状态，并可再次停止重试。恢复锁必须人工确认后通过现有 acknowledge-interrupted 接口解除，此接口也处理本服务中的预充失败。服务重启后 ready 不可自动复用或恢复。
+预充复用同步设备驱动、现有 StepExecutor、ExperimentEngine、资源预留和日志；不新增设备动作或 YAML 动作类型。一键启动的预充成功后自动进入 experiments，保留所有权；只有单独调用 /prime 的批次进入 paused/ready，其普通 resume 被拒绝，必须调用 start。失败会停止本批选定的全部注射泵（包括尚未启动的参与端）及排液通道；任何 False 或停机异常保留未确认状态，并可再次停止重试。恢复锁必须人工确认后通过现有 acknowledge-interrupted 接口解除，此接口也处理本服务中的预充失败。服务重启后 ready 不可自动复用或恢复。
 
 预充排液使用 prime_drain_seconds / prime_drain_flow；正式收集及清洗排液使用 drain_flow 和各自独立的 product_drain_seconds / clean_drain_seconds。三处均下发 FLOW_MODE，流量单位 mL/min，时长作为编排参数 flow_duration_seconds，不向设备写时间或分装体积。清洗进液仍按 clean_volume / clean_flow 计算时间。每次清洗先 valve.switch NC 再进液，收产物固定 NO。单组 metadata 记录两个排液时长及 theoretical_product_volume_ml，名义排量不能冒充真实样品量；旧 prime_drain_factor、prime_extra_seconds 不再接受为新请求字段。前端高级容量设置默认折叠但继续必填，产物、清洗与批次确认页面移除理论排液时间和估算按钮，清洗页同步显示共用排液流量；预充页也不提供估算按钮；旧记录的旧公式转换仅用于显示，不更新持久化签名、不创建 live runner，也不允许复用旧预充资格。
 
@@ -671,7 +681,7 @@ GuidedRequest 新增 `prime_volume_a/b`（默认各 2 mL，须不超过实际泵
 
 固定等待和通用条件超时使用单调时钟。实际暂停起止由引擎通知执行器，等待时钟扣除真实暂停累计值；微波阶段 pending 不是实际暂停，持续计时。注射泵已发动作仍完成并持续读 Q。短蠕动泵动作的本次启动读回证据按设备及通道保存，等待消费一次；有效 STOP 才完成，未知或 PAUSE 不通过，新启动/停止/清理清除证据。
 
-`compile_plan` 检查固定设备启用、通道启用和流量上限，模型检查预充、单组和每次清洗的反应器容量及源液/废液总量。`preflight` 在预充与正式启动前重做编译校验，再执行只读就绪检查；不连接或发送动作。预充入口使用 before_initialization 检查，允许故障码 0/7、位置未确认的空闲泵，其他故障阻止启动；正式入口仍要求 fault_code=0、已初始化、可信零位。预充流程在温度检查后显式执行两台泵的初始化，失败沿用批次清理及恢复锁。保存 YAML 的覆盖保护只检查文件实验注册键，批次标识不作为文件路径解析。预充维护 sample_id 由 logger 使用 batch_id 和 run_id 生成，CSV 保留 PRIMING 标记及维护 notes；历史编号不迁移。
+`compile_plan` 检查固定设备启用、通道启用和流量上限，模型检查预充、单组和每次清洗的反应器容量及源液/废液总量。`preflight` 在预充与正式启动前重做编译校验，再执行只读就绪检查；不连接或发送动作。预充入口使用 before_initialization 检查，允许故障码 0/7、位置未确认的空闲泵，其他故障阻止启动；正式入口仍要求 fault_code=0、已初始化、可信零位。预充流程在温度检查后显式执行本批选定的全部泵初始化，失败会按参与端逐台执行批次清理并保留恢复锁。保存 YAML 的覆盖保护只检查文件实验注册键，批次标识不作为文件路径解析。预充维护 sample_id 由 logger 使用 batch_id 和 run_id 生成，CSV 保留 PRIMING 标记及维护 notes；历史编号不迁移。
 
 软件回归入口：`tests/test_automation_safety_fixes.py`（时钟、状态联锁、暂停/停止、容量/流量、真实临时 CSV、文件保存），并执行既有后端和前端回归。实机验收按微波和注射泵验收文档回填，不用模拟器结果标记实机通过。
 
@@ -802,7 +812,7 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 `GET /api/test-automation/feed-window` 接收 `lane`（A/B/C/D）、`volume`（mL）、`speed`（Hz）、`hold`（分钟）和 `margin`（秒）及可选的 `timeout`（秒，默认 120，与批次 syringe_timeout 一致），仅计算可选窗口。按初始化后模式 0 的全行程步数、该端配置容量及驱动的取整方式换算行程。四路页面对各延迟端使用最大剂量和最短保温时长请求窗口，输入提交或依赖变化取得新窗口后自动限制固定值、范围与列表，并合并重复时刻；取消过期查询，等待计算或查询失败时阻止预览。预览与启动仍按每组参数复核，`feed_margin_seconds` 默认为 5；旧双路计划元数据 `hold_feed_window` 保存估算与上限。
 
-测试自动化前端使用独立入口与七步页面，沿用引导式布局及公共条件、进度、图表工具。`GET /api/test-automation/batches` 仅列出本模式历史，详情和导出使用已有按批次编号读取接口。草稿键为 `heat.test-automation-draft.v1`；历史复用只复制参数、不带确认或预充资格。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。
+测试自动化前端使用“引导式（进化版）”独立入口与七步页面，沿用引导式布局及公共条件、进度、图表工具。`GET /api/test-automation/batches` 仅列出本模式历史，详情和导出使用已有按批次编号读取接口。草稿键为 `heat.test-automation-draft.v1`；历史复用只复制参数、不带确认或预充资格。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。
 
 
 ### 原版引导式与搭建式四路补齐（2026-12-04）

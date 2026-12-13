@@ -413,3 +413,23 @@ for (const name of ['QuotaExceededError', 'SecurityError']) {
     } finally { p.dispose() }
   })
 }
+
+test('leaving control during registry read never starts a new polling timer', async () => {
+  const pending = deferred()
+  let timers = 0
+  const p = control({ list: () => pending.promise }, { setInterval: () => ++timers })
+  const tasks = p.mounted.map(fn => fn())
+  p.unmount(); pending.resolve({ data: heaterRegistry }); await Promise.all(tasks)
+  assert.equal(timers, 0)
+})
+
+test('device registry error stays visible until a successful retry', async () => {
+  let fail = true
+  const p = control({ list: async () => { if (fail) throw Error('offline'); return { data: heaterRegistry } } })
+  try {
+    await p.state.refreshDevices()
+    assert.match(p.state.deviceLoadError.value, /读取失败/)
+    fail = false; await p.state.refreshDevices()
+    assert.equal(p.state.deviceLoadError.value, '')
+  } finally { p.dispose() }
+})

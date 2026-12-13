@@ -285,14 +285,21 @@ def test_experiment_owner_blocks_manual_commands_but_not_stop(pump):
     assert pump.command({'action': 'stop'})['result'] == 'stopped'
 
 
-def test_placeholder_and_configuration():
+def test_placeholder_and_configuration(tmp_path):
     configs = ConfigManager().load().syringe_pumps
     assert {c.device_id for c in configs} == {f'syringe_pump{i}' for i in range(1, 5)}
-    assert all(c.connection.binding.mode == 'unbound' for c in configs if c.device_id in ('syringe_pump3', 'syringe_pump4'))
-    # A placeholder is an isolated configuration, not the lab's second pump.
-    c = SyringeController(SyringePumpConfig(device_id='placeholder'))
-    with pytest.raises(ValueError): c.connect()
-    assert not c.summary()['connected']
+    path = tmp_path / 'placeholders.yaml'
+    path.write_text(json.dumps({'syringe_pumps': [
+        {'device_id': f'syringe_pump{i}', 'connection': {'binding': {'mode': 'unbound'}}}
+        for i in (3, 4)]}), encoding='utf-8')
+    placeholders = ConfigManager(path).load().syringe_pumps
+    assert len(placeholders) == 2
+    for config in placeholders:
+        assert config.connection.binding.mode == 'unbound'
+        controller = SyringeController(config)
+        with pytest.raises(ValueError):
+            controller.connect()
+        assert not controller.summary()['connected']
 
 
 def test_api_typed_request_and_status(pump):

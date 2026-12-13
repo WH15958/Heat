@@ -3,6 +3,7 @@
   <TestAutomationPage v-else-if="setup" />
   <div v-else class="guided-entry" :class="{'history-mode':history}">
     <header><div><h2>{{ history ? '实验记录' : '引导式（进化版）' }}</h2><p>{{ history ? '查看批次结果与温度曲线' : '以命名批次保存参数、预充与各组实验记录。' }}</p></div><el-button v-if="history" @click="router.push('/experiment/test')">返回实验入口</el-button></header>
+    <el-alert v-if="draftError" :title="draftError" type="warning" :closable="false" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <section v-if="attention" class="attention"><h3>有正在执行或需要处理的批次</h3><p>{{ current.experiment_name || current.request?.experiment_name || current.batch_id }} · {{ label(current.state) }}</p><p>请先查看进度或处理恢复事项，再开始新批次。本机草稿会保留。</p><el-button type="primary" @click="openCurrent">查看当前批次 / 恢复事项</el-button></section>
     <div v-if="!history" class="entry-grid">
@@ -49,8 +50,12 @@ import { batchExport, batchRunIds, collectionStatusLabel, turntableBottleLabel }
 import { hasGuidedAxes, microwaveModeLabel } from '../experiment/guidedHistory'
 import {testHistoryDraft as guidedHistoryDraft,testHistoryGroups as guidedHistoryGroups,testDraftKey,feedClock,feedOrderLabel} from '../experiment/testAutomation'
 const route=useRoute(),router=useRouter()
+const draftError=ref('')
 const setup=computed(()=>route.query.new==='1'||route.query.resume==='1')
-const legacySetup=computed(()=>route.query.resume==='1' || (setup.value && !!localStorage.getItem(testDraftKey)))
+const legacySetup=computed(()=>{
+ if(route.query.resume==='1')return true
+ try{return setup.value && !!localStorage.getItem(testDraftKey)}catch{return false}
+})
 const history=computed(()=>route.query.view==='history')
 const records=ref<any[]>([]),current=ref<any>({}),detail=ref<any>(null),savedPlan=ref<any>(null),related=ref<any[]>([])
 const loading=ref(false),detailLoading=ref(false),exporting=ref(false),error=ref(''),detailError=ref(''),hasDraft=ref(false)
@@ -71,10 +76,12 @@ const finalizationFailed=computed(()=>detail.value?.finalization?.status==='fail
 const labels:Record<string,string>={idle:'未开始',pending:'未执行',running:'运行中',paused:'暂停',completed:'已完成',failed:'失败',stopped:'已停止',interrupted:'中断待确认',ready:'准备就绪'}
 const label=(state:string)=>labels[state]||state||'未知'
 const date=(value:string)=>value?new Date(value).toLocaleString('zh-CN'):'时间未记录'
-function checkDraft(){try{hasDraft.value=!!(localStorage.getItem(multiDraftKey)||localStorage.getItem(testDraftKey))}catch{hasDraft.value=false}}
+function checkDraft(){draftError.value='';try{hasDraft.value=!!(localStorage.getItem(multiDraftKey)||localStorage.getItem(testDraftKey))}catch{hasDraft.value=false;draftError.value='无法读取本机草稿，请检查浏览器存储权限。'}}
 function continueDraft(){
- if(localStorage.getItem(multiDraftKey))void router.push('/experiment/test/multi')
- else void router.push({path:'/experiment/test',query:{new:'1'}})
+ try{
+  if(localStorage.getItem(multiDraftKey))void router.push('/experiment/test/multi')
+  else void router.push({path:'/experiment/test',query:{new:'1'}})
+ }catch{draftError.value='无法读取本机草稿，请检查浏览器存储权限。'}
 }
 function openCurrent(){void router.push(current.value.request?.feed_order==='multi' ? {path:'/experiment/test/multi',query:{batch_id:current.value.batch_id}} : {path:'/experiment/test',query:{resume:'1'}})}
 async function create(){
@@ -100,7 +107,7 @@ async function reuseConditions(){
   continueDraft()
  }catch(e){if(e!=='cancel'&&e!=='close')detailError.value='条件复用失败：'+String((e as Error).message||e)}finally{reusing.value=false}
 }
-let sequence=0
+let sequence=0, loadSequence=0
 async function selectBatch(id:string){
  await router.replace({path:'/experiment/test',query:{view:'history',batch_id:id}})
 }
@@ -109,6 +116,7 @@ async function readDetail(id:string){
  try{
   const {data}=await axios.get(`/api/guided/${encodeURIComponent(id)}`)
   if(token!==sequence)return
+  if(data.batch_id!==id)throw Error('批次编号不一致')
   detail.value=data
   const ids=batchRunIds(data,[])
   const results=await Promise.allSettled([axios.get(`/api/guided/${encodeURIComponent(id)}/plan`),axios.get('/api/experiments/history/runs',{params:{batch_id:id}})])
@@ -124,12 +132,16 @@ async function readDetail(id:string){
  }catch{if(token===sequence)detailError.value='批次读取失败，请刷新记录。'}finally{if(token===sequence)detailLoading.value=false}
 }
 async function load(){
+ const token=++loadSequence
+ sequence++;detailLoading.value=false
+ detail.value=null;savedPlan.value=null;related.value=[]
  loading.value=true;error.value='';checkDraft()
  try{
   const [active,list]=await Promise.all([axios.get('/api/test-automation/current'),axios.get('/api/test-automation/batches')])
+  if(token!==loadSequence)return
   current.value=active.data;records.value=list.data
   if(history.value){const requested=route.query.batch_id;const id=records.value.some(r=>r.batch_id===requested)?requested:records.value[0]?.batch_id;if(id)await readDetail(id as string);else{sequence++;detail.value=null;savedPlan.value=null;related.value=[]}}
- }catch{error.value='批次列表或当前状态读取失败，请刷新后重试。'}finally{loading.value=false}
+ }catch{if(token===loadSequence)error.value='批次列表或当前状态读取失败，请刷新后重试。'}finally{if(token===loadSequence)loading.value=false}
 }
 async function exportAll(){
  if(!detail.value||exporting.value)return
@@ -140,9 +152,11 @@ async function exportAll(){
   const link=document.createElement('a');link.href=url;link.download=`batch_${content.batch_id}.json`;link.click();URL.revokeObjectURL(url)
  }catch(e){detailError.value=(e as Error).message}finally{exporting.value=false}
 }
-watch(()=>[route.query.view,route.query.batch_id,setup.value],()=>{if(!setup.value)void load()})
+watch(()=>[route.query.view,route.query.batch_id,setup.value],()=>{
+ if(setup.value){sequence++;loadSequence++}else void load()
+},{flush:'sync'})
 onMounted(()=>{if(!setup.value)void load()})
-onUnmounted(()=>{sequence++})
+onUnmounted(()=>{sequence++;loadSequence++})
 </script>
 <style scoped>
 .group-conditions{min-width:260px;line-height:1.8}.group-conditions small{display:block;color:#607a91;margin-bottom:4px}.condition-note{font-size:13px}.common-conditions{display:grid;grid-template-columns:minmax(180px,1fr) minmax(100px,1fr);gap:10px;font-size:13px}.common-conditions dt,.common-conditions dd{margin:0;padding:4px 0}

@@ -120,8 +120,8 @@ def test_delete_history_removes_matching_sample_records_only():
 
         run1 = "20260625_010203_abcdef"
         run2 = "20260625_010204_bcdef0"
-        (logs_dir / f"{run1}_one.json").write_text("{}", encoding="utf-8")
-        (logs_dir / f"{run2}_two.json").write_text("{}", encoding="utf-8")
+        (logs_dir / f"{run1}_one.json").write_text(json.dumps({"run_id": run1}), encoding="utf-8")
+        (logs_dir / f"{run2}_two.json").write_text(json.dumps({"run_id": run2}), encoding="utf-8")
 
         with open(samples_csv, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=sr_mod.SAMPLE_HEADERS)
@@ -238,7 +238,14 @@ def test_device_manager_payload_and_control_fixes():
         None,
         repeat_count=1.0,
     ) is True
+    pump.set_repeat_count.assert_not_called()
+    pump.set_interval_time.assert_not_called()
+    assert dm._start_pump_channel_inner(
+        pump, "pump1", 1, 1.0, PumpDirection.CLOCKWISE, PumpRunMode.TIME_SPEED,
+        5.0, None, repeat_count=1.0,
+    ) is True
     pump.set_repeat_count.assert_called_once_with(1, 1)
+    assert type(pump.set_repeat_count.call_args.args[1]) is int
 
 
 def test_microwave_sensor_data_records_power_current_without_temperature():

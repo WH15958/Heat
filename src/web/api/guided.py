@@ -63,6 +63,18 @@ def read_record(batch_id):
         raise HTTPException(404, "批次不存在")
     except (ValueError, OSError) as exc:
         raise HTTPException(503, "批次记录读取失败，需检查持久化存储") from exc
+    if (not isinstance(record, dict) or record.get("batch_id") != batch_id
+            or not isinstance(record.get("state"), str)
+            or record["state"] not in guided.TERMINAL | {"idle", "running", "paused"}
+            or any(type(record.get(flag, False)) is not bool for flag in ("cleanup_required", "recovery_required"))
+            or not isinstance(record.get("created_at", ""), str)
+            or not isinstance(record.get("request", {}), dict)
+            or not isinstance(record.get("turntable", {}), dict)
+            or not isinstance(record.get("groups", []), list)
+            or any(not isinstance(item, dict) or (item.get("run_id") is not None
+                   and not isinstance(item["run_id"], str))
+                   for item in [record.get("priming", {}), *record.get("groups", [])])):
+        raise HTTPException(503, "批次记录编号或格式异常，已保留原文件，请检查存储")
     if (record["state"] not in guided.TERMINAL or record.get("cleanup_required")) and batch_id not in _batches:
         record["state"] = "interrupted"
         record["recovery_required"] = True
@@ -72,6 +84,7 @@ def read_record(batch_id):
         for group in record.get("groups", []):
             if group.get("collection_status") == "collecting":
                 group.update(collection_status="possibly_partial", collection_error="服务中断，可能已部分收取；不得视为空瓶")
+    record.setdefault("created_at", "")
     record.setdefault("pause_pending", False)
     return record
 
@@ -82,8 +95,14 @@ def records():
             paths = list(guided.BATCH_DIR.iterdir())
         except FileNotFoundError:
             paths = []
-        return [read_record(path.stem) for path in paths
-                if path.name.startswith('guided_') and path.suffix == '.json']
+        stored = []
+        for path in paths:
+            if not path.name.startswith('guided_') or path.suffix != '.json':
+                continue
+            if not re.fullmatch(r"guided_[0-9a-f]{32}", path.stem):
+                raise ValueError("Invalid guided checkpoint filename")
+            stored.append(read_record(path.stem))
+        return stored
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(503, "引导批次记录不可读，请检查存储，禁止启动") from exc
 
@@ -218,7 +237,10 @@ async def status(batch_id: str):
 async def saved_plan(batch_id: str):
     read_record(batch_id)  # Validate identity and associated checkpoint first.
     try:
-        return json.loads((guided.BATCH_DIR / "plans" / (batch_id + ".json")).read_text(encoding="utf-8"))
+        plan = json.loads((guided.BATCH_DIR / "plans" / (batch_id + ".json")).read_text(encoding="utf-8"))
+        if not isinstance(plan, dict) or plan.get("batch_id") != batch_id:
+            raise ValueError("Invalid batch plan identity")
+        return plan
     except (OSError, ValueError) as exc:
         raise HTTPException(503, "完整流程快照读取失败") from exc
 
@@ -269,7 +291,7 @@ async def delete_batch_locked(batch_id: str):
     try:
         await asyncio.to_thread(remove)
     except OSError as exc:
-        raise HTTPException(503, "整批删除未完成，请解除文件占用后重试") from exc
+        raise HTTPException(503, "整批删除未完成，请检查记录编号、文件和存储后重试") from exc
     _batches.pop(batch_id, None)
     _engines.pop(batch_id, None)
     return {"success": True, "deleted": batch_id}
@@ -311,11 +333,16 @@ async def acknowledge_interrupted(batch_id: str, body: RecoveryConfirmation):
             if live.task and not live.task.done():
                 raise HTTPException(409, "请先停止仍在执行的批次")
             if not await live.stop():
+                if live.record.get("persistence_status") == "error":
+                    raise HTTPException(503, "批次保存失败，保留锁定，请检查存储并核对停机状态")
                 raise HTTPException(409, "设备停机或记录保存仍未确认，不可解除锁定")
-            live.record["recovery_required"] = False
-            live.save()
+            record = dict(live.record)
+        record.update(recovery_required=False, cleanup_required=False)
+        try:
+            guided.atomic_record(record, live.directory if live else None)
+        except (OSError, ValueError, TypeError) as exc:
+            raise HTTPException(503, "恢复确认无法保存，保留锁定") from exc
+        if live:
+            live.record.update(record)
             return live.snapshot()
-        record["recovery_required"] = False
-        record["cleanup_required"] = False
-        guided.atomic_record(record)
         return record

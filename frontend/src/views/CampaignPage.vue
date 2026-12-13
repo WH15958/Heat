@@ -13,7 +13,8 @@
             </div>
           </template>
 
-          <div v-if="campaigns.length === 0" class="empty-state">暂无 Campaign</div>
+          <div v-if="loading" class="empty-state">正在加载 Campaign…</div>
+          <div v-else-if="campaigns.length === 0" class="empty-state">暂无 Campaign</div>
           <button
             v-for="(campaign, index) in campaigns"
             :key="campaign.campaign_id"
@@ -61,7 +62,7 @@
           </el-card>
 
           <el-row :gutter="20" style="margin-top: 20px">
-            <el-col :span="10">
+            <el-col :xs="24" :lg="10">
               <el-card shadow="hover">
                 <template #header><span>ManualPlanner</span></template>
                 <el-input
@@ -80,7 +81,7 @@
               </el-card>
             </el-col>
 
-            <el-col :span="14">
+            <el-col :xs="24" :lg="14">
               <el-card shadow="hover">
                 <template #header>
                   <div class="card-header">
@@ -88,6 +89,7 @@
                     <el-button size="small" @click="loadCampaignData">刷新</el-button>
                   </div>
                 </template>
+                <el-alert v-if="dataError" :title="dataError" type="error" :closable="false" show-icon style="margin-bottom: 12px" />
                 <el-form :model="charForm" label-width="100px">
                   <el-form-item label="Trial">
                     <el-select v-model="charForm.trial_id" placeholder="选择 Trial" style="width: 100%">
@@ -234,6 +236,7 @@ const selectedCampaign = ref<Campaign | null>(null)
 const trials = ref<Trial[]>([])
 const characterizations = ref<CharacterizationResult[]>([])
 const dataLoading = ref(false)
+const dataError = ref('')
 let campaignRequest = 0
 onScopeDispose(() => { campaignRequest++ })
 const loading = ref(false)
@@ -243,7 +246,7 @@ const savingChar = ref(false)
 const parameterNamesText = ref('temperature_c, flow_a, flow_b')
 const manualParametersText = ref('')
 const extraMetricsText = ref('')
-const objectiveValue = ref(0)
+const objectiveValue = ref<number | undefined>(undefined)
 
 const trialStatuses = [
   'planned',
@@ -302,6 +305,7 @@ async function loadCampaignData() {
   const request = ++campaignRequest
   const current = () => request === campaignRequest && selectedCampaign.value?.campaign_id === campaignId
   dataLoading.value = true
+  dataError.value = ''
   try {
     const [trialResp, charResp] = await Promise.all([
       campaignsApi.listTrials(campaignId),
@@ -311,21 +315,30 @@ async function loadCampaignData() {
     trials.value = trialResp.data
     characterizations.value = charResp.data
   } catch (e) {
-    if (current()) ElMessage.error(`加载 Campaign 数据失败: ${readError(e)}`)
+    if (current()) {
+      dataError.value = `加载 Campaign 数据失败: ${readError(e)}`
+      ElMessage.error(dataError.value)
+    }
   } finally { if (current()) dataLoading.value = false }
 }
 
 async function createCampaign() {
-  if (!campaignForm.name.trim()) {
+  const name = campaignForm.name.trim()
+  const objectiveMetric = campaignForm.objective_metric.trim()
+  if (!name) {
     ElMessage.warning('请输入 Campaign 名称')
+    return
+  }
+  if (!objectiveMetric) {
+    ElMessage.warning('请输入主目标指标')
     return
   }
   creating.value = true
   try {
     const resp = await campaignsApi.create({
-      name: campaignForm.name,
+      name,
       material_system: campaignForm.material_system,
-      objective_metric: campaignForm.objective_metric,
+      objective_metric: objectiveMetric,
       parameter_names: parameterNames.value,
     })
     campaigns.value.unshift(resp.data)
@@ -339,11 +352,24 @@ async function createCampaign() {
   }
 }
 
+function resetCampaignInputs() {
+  manualParametersText.value = ''
+  extraMetricsText.value = ''
+  objectiveValue.value = undefined
+  charForm.trial_id = ''
+  charForm.characterization_type = 'PL'
+  charForm.sample_id = ''
+  charForm.raw_file_path = ''
+}
+
 async function selectCampaign(campaign: Campaign) {
+  const changed = selectedCampaign.value?.campaign_id !== campaign.campaign_id
   selectedCampaign.value = campaign
+  campaignRequest++
   trials.value = []
   characterizations.value = []
-  charForm.trial_id = ''
+  dataError.value = ''
+  if (changed) resetCampaignInputs()
   await loadCampaignData()
 }
 
@@ -412,16 +438,29 @@ async function updateTrialLinks(trial: Trial, field: 'run_id' | 'sample_id') {
 }
 
 async function saveCharacterization() {
-  if (!selectedCampaign.value || !charForm.trial_id) {
+  const campaign = selectedCampaign.value
+  const characterizationType = charForm.characterization_type.trim()
+  if (!campaign || !charForm.trial_id) {
     ElMessage.warning('请选择 Trial')
     return
   }
+  if (!characterizationType) {
+    ElMessage.warning('请输入表征类型')
+    return
+  }
+  if (objectiveValue.value === undefined || !Number.isFinite(objectiveValue.value)) {
+    ElMessage.warning('请输入有效的主目标指标数值')
+    return
+  }
   let metrics: Record<string, unknown> = {
-    [selectedCampaign.value.objective_metric]: objectiveValue.value,
+    [campaign.objective_metric]: objectiveValue.value,
   }
   if (extraMetricsText.value.trim()) {
     try {
-      metrics = { ...metrics, ...JSON.parse(extraMetricsText.value) }
+      const parsed = JSON.parse(extraMetricsText.value)
+      if (parsed === null || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error('必须是 JSON 对象')
+      if (Object.prototype.hasOwnProperty.call(parsed, campaign.objective_metric)) throw new Error(`不得覆盖主目标指标 ${campaign.objective_metric}`)
+      metrics = { ...metrics, ...parsed }
     } catch (e) {
       ElMessage.error(`额外指标 JSON 无效: ${readError(e)}`)
       return
@@ -429,14 +468,14 @@ async function saveCharacterization() {
   }
   savingChar.value = true
   try {
-    await campaignsApi.createCharacterization(selectedCampaign.value.campaign_id, {
+    await campaignsApi.createCharacterization(campaign.campaign_id, {
       trial_id: charForm.trial_id,
-      characterization_type: charForm.characterization_type,
+      characterization_type: characterizationType,
       metrics,
       sample_id: charForm.sample_id,
       raw_file_path: charForm.raw_file_path,
     })
-    await loadCampaignData()
+    if (selectedCampaign.value?.campaign_id === campaign.campaign_id) await loadCampaignData()
     ElMessage.success('表征结果已保存')
   } catch (e) {
     ElMessage.error(`保存失败: ${readError(e)}`)
@@ -446,8 +485,12 @@ async function saveCharacterization() {
 }
 
 function readError(error: unknown): string {
+  const item = error as { response?: { data?: { detail?: unknown } }; message?: string }
+  const detail = item?.response?.data?.detail
+  if (Array.isArray(detail)) return detail.map(entry => typeof entry === 'object' && entry !== null && 'msg' in entry ? String((entry as { msg: unknown }).msg) : String(entry)).join('；')
+  if (detail) return String(detail)
   if (error instanceof Error) return error.message
-  return String(error)
+  return item?.message || String(error)
 }
 
 onMounted(loadCampaigns)
@@ -464,6 +507,8 @@ onMounted(loadCampaigns)
   gap: 12px;
 }
 .card-header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.card-header > span { min-width: 0; overflow-wrap: anywhere; }
+.campaign-page :deep(.el-descriptions__content), .campaign-page :deep(.el-table .cell) { overflow-wrap: anywhere; word-break: break-word; }
 .card-header-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .create-form {
   margin-bottom: 4px;
@@ -521,5 +566,5 @@ code {
   word-break: break-all;
   color: #303133;
 }
-@media (max-width: 991px) { .campaign-page > .el-row { row-gap: 16px; } }
+@media (max-width: 991px) { .campaign-page > .el-row { row-gap: 16px; } .actions-row { justify-content: stretch; flex-wrap: wrap; } .actions-row .el-button { flex: 1 1 140px; } }
 </style>

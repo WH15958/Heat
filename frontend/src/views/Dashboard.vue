@@ -112,10 +112,10 @@
             </div>
             <div v-for="(ch, chId) in pump.channels" :key="chId" class="channel-row">
               <span class="channel-label">通道 {{ chId }}</span>
-              <el-tag v-if="ch.running == null" type="info" size="small">未知</el-tag>
-              <el-tag v-else-if="ch.read_ok === false" type="danger" size="small">
+              <el-tag v-if="ch.read_ok === false" type="danger" size="small">
                 读取失败
               </el-tag>
+              <el-tag v-else-if="ch.running == null" type="info" size="small">未知</el-tag>
               <el-tag v-else :type="ch.running ? 'success' : 'info'" size="small">
                 {{ ch.run_status === 'PAUSE' ? '暂停' : ch.running ? '运行中' : ch.run_status === 'STOP' ? '停止' : '未知' }}
               </el-tag>
@@ -337,7 +337,7 @@ const dashboardDevices = computed(() => {
         key: `${kind}:${id}`, name: config?.name || `${label}${index + 1}`,
         port: live?.connection_port || config?.connection_port,
         online,
-        status: !configured ? '待配置' : !online ? '未连接' : !wsConnected.value || !live || turntableStale ? '状态未知' : readFailed ? '读取失败' : fault ? '故障' : '在线',
+        status: !configured ? '待配置' : !online ? '未连接' : readFailed ? '读取失败' : !wsConnected.value || !live || turntableStale ? '状态未知' : fault ? '故障' : '在线',
         hasData: Boolean(live && online && wsConnected.value && !readFailed && !turntableStale),
       }
     })

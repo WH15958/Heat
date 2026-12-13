@@ -5,6 +5,7 @@ import re
 
 from starlette.responses import JSONResponse
 
+from src.experiment.yaml_recovery import PersistentExperimentEngine
 from src.utils.logger import get_logger
 from src.web.api import experiments
 
@@ -143,6 +144,17 @@ class DesktopShutdown:
     @staticmethod
     async def _stop_engine(name, engine):
         errors = []
+        # A finished YAML engine persists its recovery checkpoint in stop(). Repair
+        # the log first only when device cleanup has already been confirmed.
+        retried = False
+        if isinstance(engine, PersistentExperimentEngine) and engine._cleanup_result is True:
+            run = engine.exp_logger.active_run
+            if run and run.finished_at and run.persistence_status == "error":
+                retried = True
+                try:
+                    await asyncio.to_thread(engine.exp_logger.retry_persistence)
+                except Exception as exc:
+                    errors.append(f"{name}: 运行记录保存重试失败: {exc}")
         try:
             if await engine.stop() is not True:
                 errors.append(f"{name}: 实验、批次或托管程序停止未确认")
@@ -150,7 +162,7 @@ class DesktopShutdown:
             errors.append(f"{name}: 停止失败: {exc}")
         exp_logger = getattr(engine, "exp_logger", None)
         run = getattr(exp_logger, "active_run", None)
-        if run is not None and getattr(run, "persistence_status", None) in {"error", "pending"}:
+        if not retried and run is not None and getattr(run, "persistence_status", None) in {"error", "pending"}:
             retry = getattr(engine, "retry_persistence", None)
             if not callable(retry):
                 retry = getattr(exp_logger, "retry_persistence", None)

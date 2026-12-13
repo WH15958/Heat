@@ -5,21 +5,32 @@
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section v-if="runId">
       <h3>{{ batch?.experiment_name || '批次进度' }}</h3>
-      <p>{{ stateLabel }} · 第 {{ batch?.current_group || 0 }} / {{ batch?.total_groups || 0 }} 组 · {{ batch?.progress?.step_label }}</p>
+      <small class="batch-id">批次编号 {{ runId }}</small>
+      <div class="run-status" role="status">
+        <strong>{{ stateLabel }}</strong>
+        <span v-if="batch">{{ phases[batch.phase] || batch.phase }} · {{ batch.current_group ? `第 ${batch.current_group} / ${batch.total_groups} 组` : `共 ${batch.total_groups} 组` }}</span>
+        <span v-if="batch?.progress?.step_label">{{ batch.progress.step_label }}</span>
+      </div>
+      <p v-if="readError" class="error" role="alert">{{ readError }}</p>
+      <p v-if="stopError" class="error" role="alert">{{ stopError }}</p>
+      <p v-if="batch?.cleanup_in_progress" role="status">正在清理设备，等待停止确认。</p>
+      <p v-else-if="batch?.cleanup_required" class="error">设备清理尚未确认，请核对现场状态。</p>
+      <p v-if="batch?.persistence_status==='error'" class="error">批次记录保存失败，请检查存储并保留恢复记录。</p>
+      <p v-if="batch?.recovery_required" class="error">批次已锁定。请先现场确认所有设备停止，检查液路和残液后再解除锁定。</p>
       <p v-if="batch?.pause_pending" role="status">已请求暂停，将在当前反应或接样运动完成后暂停；如需中止，请使用「停止批次」。</p>
       <p v-if="batch?.error" class="error">{{ batch.error }}</p>
-      <p v-if="batch?.priming">各端已预充次数：{{ Object.keys(batch.request.lanes).sort().map((k,i)=>k+' '+batch.priming.completed_cycles[i]).join(' / ') }}</p>
+      <p v-if="batch?.priming && batch.request?.lanes">各端已预充次数：{{ Object.keys(batch.request.lanes).sort().map((k,i)=>k+' '+(batch.priming.completed_cycles?.[i] ?? 0)).join(' / ') }}</p>
+      <div class="buttons">
+        <el-button v-if="batch?.state==='running' && !batch?.pause_pending" :disabled="busy || !!readError" @click="control('pause')">暂停</el-button>
+        <el-button v-if="batch?.state==='paused' || batch?.pause_pending" :disabled="busy || !!readError" @click="control('resume')">{{ batch?.pause_pending?'取消暂停':'继续' }}</el-button>
+        <el-button v-if="['running','paused'].includes(batch?.state) || batch?.cleanup_pending || stopError" type="danger" @click="control('stop')">{{ stopError ? '重试停止批次' : '停止批次' }}</el-button>
+        <el-button v-if="batch?.recovery_required" :disabled="busy || !!readError" @click="control('acknowledge-interrupted')">现场确认停止后解除锁定</el-button>
+        <router-link :to="{path:entryPath,query:{view:'history',batch_id:runId}}">查看批次记录</router-link>
+      </div>
       <div v-for="group in batch?.groups" :key="group.index">
         <h4>第 {{ group.index }} 组 · {{ states[group.state] || group.state }}</h4>
         <p>{{ conditionLabel(group.lane_conditions || {}) }}</p>
         <p v-for="trace in group.hold_feed" :key="trace.device_id">{{ trace.device_id }} · 计划 {{ trace.scheduled_seconds }} 秒 · 接受 {{ seconds(trace.accepted_seconds) }} · 完成 {{ seconds(trace.completed_seconds) }}</p>
-      </div>
-      <div class="buttons">
-        <el-button v-if="batch?.state==='running' && !batch?.pause_pending" :disabled="busy" @click="control('pause')">暂停</el-button>
-        <el-button v-if="batch?.state==='paused' || batch?.pause_pending" :disabled="busy" @click="control('resume')">{{ batch?.pause_pending?'取消暂停':'继续' }}</el-button>
-        <el-button v-if="['running','paused'].includes(batch?.state) || batch?.cleanup_pending" type="danger" @click="control('stop')">停止批次</el-button>
-        <el-button v-if="batch?.recovery_required" :disabled="busy" @click="control('acknowledge-interrupted')">现场确认恢复</el-button>
-        <router-link :to="{path:entryPath,query:{view:'history',batch_id:runId}}">查看批次记录</router-link>
       </div>
     </section>
     <form v-else class="layout" @submit.prevent="advance" @change="limitFeedTimes">
@@ -104,6 +115,7 @@ import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { feedClock } from '../experiment/testAutomation'
 import { ElMessageBox } from 'element-plus'
+import { usePendingConfirmation } from '../composables/pendingConfirmation'
 import { makeAxis, axisValues, multiDraftKey, guidedMultiDraftKey, legacyGuidedMultiDraft, conditionLabel, limitFeedAxis, type FeedAxis } from '../experiment/multiFeed'
 import { microwaveHoldSeconds } from '../experiment/batch'
 
@@ -148,7 +160,11 @@ const direction=reactive({drain_direction:'CCW',clean_direction:'CW'})
 const error=ref(''), busy=ref(false), plan=ref<any>(null), batch=ref<any>(null), confirmed=ref(false)
 const seconds=(value?:number)=>value===undefined?'未确认':value.toFixed(2)+' 秒'
 const states:Record<string,string>={running:'运行中',paused:'已暂停',failed:'失败',stopped:'已停止',completed:'已完成',interrupted:'中断'}
-const stateLabel=computed(()=>states[batch.value?.state] || '读取中')
+const phases:Record<string,string>={preparing:'批次准备',priming:'预充',ready:'预充完成',experiments:'实验执行',indexing:'换瓶',finishing:'收尾'}
+const readError=ref(''), stopError=ref('')
+const confirmations=usePendingConfirmation()
+let readSequence=0, controlSequence=0
+const stateLabel=computed(()=>readError.value?'状态未知':states[batch.value?.state] || '读取中')
 type FeedWindow = {motion_seconds:number,margin_seconds:number,latest_seconds:number}
 const feedWindows=ref<Record<string,{window:FeedWindow|null,pending:boolean,error:string,notice:string}>>({})
 const windowInputs=computed(()=>runId.value?[]:delayed.value.map(lane=>{
@@ -241,6 +257,7 @@ function request() {
     initialization:{direction:l.direction,initialization_code:l.code},...(standardGuided?{}:{hold_offsets_seconds:l.phase==='hold'?axisValues(l.times,true):null})}]))}
 }
 let revision=0
+let activeReadRequests=0
 watch([name,mode,target,hold,modeValues,lanes,values,direction],()=>{revision++;plan.value=null;confirmed.value=false},{deep:true,flush:'sync'})
 function report(e:any) {
   const detail=e.response?.data?.detail
@@ -265,27 +282,64 @@ async function start(){
     if(token!==revision || !confirmed.value)return
     const {data}=await axios.post(apiPrefix+'/start',{...request(),plumbing_confirmed:true,
       initialization_confirmed:true,bottles_confirmed:true,priming_confirmed:true,...(standardGuided?{}:{hot_feed_confirmed:true})})
+    if(token!==revision || !confirmations.isActive())return
     batch.value=data
     await router.replace({path:route.path,query:{...(standardGuided?{resume:'1'}:{}),batch_id:data.batch_id}})
+    if(!confirmations.isActive() || (runId.value && runId.value!==data.batch_id))return
     try{localStorage.removeItem(draftKey);if(standardGuided)localStorage.removeItem('heat.guided-draft.v1')}catch{error.value='批次已启动，本机草稿清理失败'}
-    await refresh()
   }catch(e){if(e!=='cancel'&&e!=='close')report(e)}finally{busy.value=false}
 }
-async function refresh(){
-  if(!runId.value)return
-  try{batch.value=(await axios.get('/api/guided/'+encodeURIComponent(runId.value))).data}
-  catch(e){report(e)}
+async function refresh(force = false){
+  const id=runId.value
+  if(!id || !confirmations.isActive() || (!force && activeReadRequests > 0))return
+  const token=++readSequence
+  activeReadRequests++
+  try{
+    const {data}=await axios.get('/api/guided/'+encodeURIComponent(id))
+    if(token!==readSequence || id!==runId.value)return
+    if(data.batch_id!==id)throw Error('批次编号不一致')
+    batch.value=data
+    readError.value=''
+  }catch(e:any){
+    if(token!==readSequence || id!==runId.value)return
+    confirmations.cancel()
+    readError.value=`批次状态读取失败，已显示的信息可能过期。${e.response?.data?.detail || e.message}`
+  } finally {
+    activeReadRequests--
+  }
 }
 async function control(action:string){
-  if(busy.value && action!=='stop')return
-  const recovery=action==='acknowledge-interrupted'
+  const id=runId.value, recovery=action==='acknowledge-interrupted'
+  if(!id || !confirmations.isActive() || batch.value?.batch_id!==id)return
+  if(action==='stop')confirmations.cancel()
+  else if(busy.value || readError.value)return
+  const token=++controlSequence
+  busy.value=true
+  error.value=''
   try{
-    if(recovery) await ElMessageBox.confirm('确认所有设备已停止，已检查液路和残液。','解除恢复锁')
-    busy.value=true
-    await axios.post('/api/guided/'+encodeURIComponent(runId.value)+'/'+action,recovery?{devices_stopped_confirmed:true}:{})
-    await refresh()
-  }catch(e){if(e!=='cancel'&&e!=='close')report(e)}finally{busy.value=false}
+    if(recovery && !await confirmations.confirm('recover',()=>ElMessageBox.confirm(
+      `批次 ${id}：确认所有设备已停止，已检查液路和残液。解除锁定不会续跑实验。`,'解除恢复锁'),
+      ()=>runId.value===id && batch.value?.batch_id===id && batch.value.recovery_required===true && !readError.value))return
+    ++readSequence
+    const {data}=await axios.post('/api/guided/'+encodeURIComponent(id)+'/'+action,recovery?{devices_stopped_confirmed:true}:{})
+    if(token!==controlSequence)return
+    if(action==='stop')stopError.value=data?.success===true?'':'停止结果未确认，请检查设备及恢复事项，必要时重试停止。'
+    if(recovery && data?.recovery_required===false)stopError.value=''
+    await refresh(true)
+  }catch(e){
+    if(token!==controlSequence)return
+    if(action==='stop')stopError.value='停止结果未确认，请现场核对并重试停止。'
+    report(e)
+  }finally{if(token===controlSequence)busy.value=false}
 }
+watch(runId,()=>{
+  revision++;readSequence++;controlSequence++;confirmations.cancel()
+  confirmed.value=false;plan.value=null;busy.value=false
+  if(batch.value?.batch_id!==runId.value)batch.value=null
+  readError.value='';stopError.value='';error.value=''
+  void refresh(true)
+},{flush:'sync'})
+watch(()=>batch.value?.recovery_required,required=>{if(!required)confirmations.cancel()},{flush:'sync'})
 function saveDraft() {
   if(runId.value)return
   try {localStorage.setItem(draftKey,JSON.stringify({name:name.value,stage:stage.value,mode:mode.value,
@@ -309,10 +363,13 @@ restoreDraft()
 watch([name,stage,mode,lanes,target,hold,modeValues,values,direction],saveDraft,{deep:true})
 let timer:ReturnType<typeof setInterval>
 onMounted(()=>{void refresh();timer=setInterval(()=>{if(runId.value)void refresh()},2000)})
-onUnmounted(()=>{revision++;confirmed.value=false;clearInterval(timer)})
+onUnmounted(()=>{revision++;readSequence++;controlSequence++;confirmed.value=false;clearInterval(timer)})
 </script>
 <style scoped src="../styles/guidedWizard.css"></style>
 <style scoped>
+.batch-id{overflow-wrap:anywhere;color:#536d82}
+.run-status{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;background:#edf7ff;border-radius:10px;padding:14px;margin:14px 0}
+.run-status strong{color:#185483;font-size:18px}.buttons :deep(.el-button + .el-button){margin-left:0}
 .guided{max-width:1400px}.layout main{min-width:0}h4{margin:20px 0 10px}
 .selector,.buttons{display:flex;flex-wrap:wrap;gap:12px}.selector label,.check{display:flex;flex-direction:row;align-items:center;gap:8px}
 .selector label{padding:8px 16px;border:1px solid #ccddeb;border-radius:8px}.selector label:has(:checked){background:#edf7ff;border-color:#409eff}

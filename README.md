@@ -20,7 +20,7 @@ Heat 是一个面向实验室与小型工业场景的自动化控制系统，用
 - 实验定义：YAML，支持图形编排与 YAML 双模式编辑
 - 数据能力：实时 WebSocket 推送、实验日志、`samples.csv` 样品记录
 - Web 页面：`/`、`/control`、`/experiment`、`/experiment/editor`、`/experiment/batch`、`/experiment/batch/template`、`/campaigns`、`/history`
-- API 前缀：设备 `/api`、实验 `/api/experiments`、引导式批次 `/api/guided`、Campaign `/api/campaigns`
+- API 前缀：设备 `/api`、实验 `/api/experiments`、引导式批次 `/api/guided`、测试自动化 `/api/test-automation`、Campaign `/api/campaigns`
 - 引导式批次：A/B/C/D中选择1–4路加热器及注射泵协调（现场四路串口已登记，用户确认实物检测完成，映射见[用户指南](docs/user_guide.md)）、反应液降至 100℃及以下后从 NO 产物出口收取、NC 排废清洗、转盘接样和逐组记录；100℃是当前生成流程的软件门槛，阀门及液路的适用工况须现场核对，软件验证不替代设备验收。旧流程仍按其保存的参数执行。操作见 [用户指南](docs/user_guide.md#引导式批次实验)。
 
 ## 适用人群
@@ -97,6 +97,7 @@ Windows 完成上述依赖安装和前端构建后，也可双击根目录的 `s
 - [docs/device_materials/](docs/device_materials/)：设备说明书、通信协议原始资料和转换版资料
 - [连接件与配件登记](docs/device_materials/accessories/README.md)：规格、来源、数量含义与待确认项
 - [2026-11-05 全项目资料审查](docs/documentation_review_20261105.md)：覆盖清单、修订依据、验证及资料缺口
+- [2026-12-13 全项目审查报告](docs/project_review_20261213.md)：缺陷修复、回归证据、未实施建议和现场待确认事项
 - [docs/experiment_yaml_spec.md](docs/experiment_yaml_spec.md)：实验 YAML 规范与示例
 - [docs/troubleshooting.md](docs/troubleshooting.md)：常见故障排查
 
@@ -111,7 +112,7 @@ Windows 完成上述依赖安装和前端构建后，也可双击根目录的 `s
 - 加热器连接、温度设定、启动和停止
 - 蠕动泵 1-4 通道控制，支持四种运行模式
 - 微波仪连接、状态读取、参数配置、启动和停止
-- 双 MSP1-CX 注射泵手动控制、有限程序和 YAML 动作；三通阀手动切换及流程控制
+- 四台 MSP1-CX 注射泵手动控制、有限程序和 YAML 动作；三通阀手动切换及流程控制
 - CL-01A 接样转盘手动控制、引导式自动接样及搭建式动作；已有有限回原点和换瓶实机记录，完整验收边界见 [转盘接入说明](docs/turntable_integration.md)
 - Web 实时仪表盘与控制面板
 - Campaign、Trial、人工 recommendation 与离线表征记录

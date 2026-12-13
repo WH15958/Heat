@@ -1,6 +1,9 @@
 <template>
   <div class="control-panel">
     <el-alert v-if="paramsStorageError" :title="paramsStorageError" type="warning" :closable="false" show-icon />
+    <el-alert v-if="deviceLoadError" :title="deviceLoadError" type="error" :closable="false" show-icon>
+      <template #default><el-button size="small" type="danger" @click="refreshDevices()" :loading="deviceLoading">重试读取设备列表</el-button></template>
+    </el-alert>
     <section class="connection-bar" aria-label="设备连接">
       <div class="connection-bar-heading"><div><strong>设备控制</strong><span>已连接 {{ controlDeviceEntries.filter(d => d.connected).length }} / {{ controlDeviceEntries.length }} 台</span></div>
         <div class="connection-actions">
@@ -23,7 +26,8 @@
           <span class="choice-heading"><strong>{{ item.name }}</strong><span class="connection-dot" :class="{ online: item.connected }" /></span>
           <span class="choice-meta">{{ item.summary }}</span>
         </button>
-        <el-empty v-if="!controlDevices.length" description="暂无设备" :image-size="48" />
+        <p v-if="deviceLoading && !controlDevices.length" class="device-list-hint">正在读取设备列表…</p>
+        <el-empty v-else-if="!deviceLoadError && !controlDevices.length" description="暂无设备" :image-size="48" />
       </nav>
       <div class="device-detail">
         <section v-if="Object.keys(devices.heaters).length" v-show="selectedDevice === 'heater'" aria-label="加热器设备">
@@ -294,6 +298,9 @@ watch(() => Object.entries(devices.microwaves).map(([id, device]) =>
     }
   }, { flush: 'sync' })
 const selectedDevice = ref('')
+const deviceLoading = ref(false)
+const deviceLoadError = ref('')
+let deviceRequest = 0
 let initialSelectionReady = false
 const syringeDevices = ref<Record<string, SyringeState>>({})
 const turntableDevices = ref<Record<string, TurntableState>>({})
@@ -605,8 +612,13 @@ function applyDeviceData(data: any) {
 }
 
 async function refreshDevices(refreshUnresolvedBindings = true) {
+  if (!confirmations.isActive()) return
+  const request = ++deviceRequest
+  deviceLoading.value = true
+  deviceLoadError.value = ''
   try {
     const res = await devicesApi.list()
+    if (!confirmations.isActive() || request !== deviceRequest) return
     const data = res.data
     applyDeviceData(data)
     if (!initialSelectionReady) {
@@ -619,20 +631,27 @@ async function refreshDevices(refreshUnresolvedBindings = true) {
     }
     if (refreshUnresolvedBindings && hasUnresolvedBinding(data)) {
       const refreshed = await devicesApi.refreshBindings()
+      if (!confirmations.isActive() || request !== deviceRequest) return
       applyDeviceData(refreshed.data)
     }
   } catch (e) {
+    if (confirmations.isActive() && request === deviceRequest) {
+      deviceLoadError.value = `设备列表读取失败：${e instanceof Error ? e.message : String(e)}。请重试。`
+    }
     console.error('Failed to refresh devices:', e)
+  } finally {
+    if (confirmations.isActive() && request === deviceRequest) deviceLoading.value = false
   }
 }
 
 let programTimer: ReturnType<typeof setInterval> | undefined
 let readingPrograms = false
 async function refreshMicrowavePrograms() {
-  if (readingPrograms) return
+  if (readingPrograms || !confirmations.isActive()) return
   readingPrograms = true
   try {
     for (const id of Object.keys(devices.microwaves)) {
+      if (!confirmations.isActive()) return
       try { microwavePrograms[id] = (await devicesApi.currentMicrowaveProgram(id)).data }
       catch { microwavePrograms[id] = { ...microwavePrograms[id], status_error: '托管状态读取失败，请刷新后核对' } }
     }
@@ -640,10 +659,12 @@ async function refreshMicrowavePrograms() {
 }
 onMounted(async () => {
   await refreshDevices()
+  if (!confirmations.isActive()) return
   await refreshMicrowavePrograms()
-  programTimer = setInterval(() => { void refreshMicrowavePrograms() }, 1000)
+  if (!confirmations.isActive()) return
+  programTimer = setInterval(() => { if (confirmations.isActive()) void refreshMicrowavePrograms() }, 1000)
 })
-onUnmounted(() => { connectionBatch.cancel(); cancelPumpStarts(); if (programTimer) clearInterval(programTimer) })
+onUnmounted(() => { connectionBatch.cancel(); cancelPumpStarts(); deviceRequest++; if (programTimer) clearInterval(programTimer) })
 
 function heaterConnectionPort(id: string): string {
   return realtimeData.value?.heaters?.[id]?.connection_port ?? devices.heaters[id]?.connectionPort ?? '--'
@@ -1316,6 +1337,7 @@ function calcFlowRate(ch: ChannelConfig): number {
 .connection-details { margin-top: 8px; font-size: 12px; }
 .connection-details summary { cursor: pointer; }
 .connection-results { max-height: 96px; overflow-y: auto; overscroll-behavior: contain; }
+.device-list-hint { padding: 24px 12px; color: #909399; text-align: center; }
 .device-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; overflow: hidden; }
 .device-selector { overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 0 0; border-right: 1px solid var(--el-border-color-light); min-width: 0; min-height: 0; }
 .selector-heading { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px 14px; font-size: 14px; font-weight: 600; }
@@ -1346,7 +1368,8 @@ function calcFlowRate(ch: ChannelConfig): number {
   .device-detail :deep(.panel-heading) { flex-wrap: wrap; }
 }
 @media (max-width: 900px) {
-  .device-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
+  .device-list-hint { padding: 24px 12px; color: #909399; text-align: center; }
+.device-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
   .device-selector { display: flex; overflow-x: auto; overflow-y: hidden; gap: 6px; padding: 0 0 8px; border-right: 0; border-bottom: 1px solid var(--el-border-color-light); }
   .selector-heading { display: none; }
   .device-choice { width: auto; flex-shrink: 0; margin: 0; padding: 8px 12px; }

@@ -434,24 +434,33 @@ class ExperimentLogger:
                 logger.error(f"Log callback error: {e}")
 
 
+def _log_paths():
+    try:
+        return [path for path in LOGS_DIR.iterdir() if path.suffix == '.json']
+    except FileNotFoundError:
+        return []
+
+
+def _read_run(filepath):
+    try:
+        data = json.loads(filepath.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise OSError(f"Invalid experiment log: {filepath.name}") from exc
+    if (not isinstance(data, dict) or data.get("run_id") != _run_id_from_log_path(filepath)
+            or not isinstance(data.get("metadata", {}), dict)):
+        raise OSError(f"Invalid experiment log identity or metadata: {filepath.name}")
+    return data
+
+
 def list_experiment_runs(*, summary=False, batch_id=None, run_ids=()) -> List[dict]:
     runs = []
-    if not LOGS_DIR.exists():
-        return runs
-    for filepath in sorted(LOGS_DIR.glob("*.json"), reverse=True):
-        try:
-            if summary:
-                data = _run_summary(filepath)
-            else:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            if (batch_id and data.get("metadata", {}).get("batch_id") != batch_id
-                    and data.get("run_id") not in run_ids):
-                continue
-            data["log_file"] = filepath.name
-            runs.append(data)
-        except Exception:
+    for filepath in sorted(_log_paths(), reverse=True):
+        data = _run_summary(filepath) if summary else _read_run(filepath)
+        if (batch_id and data.get("metadata", {}).get("batch_id") != batch_id
+                and data["run_id"] not in run_ids):
             continue
+        data["log_file"] = filepath.name
+        runs.append(data)
     return runs
 
 
@@ -468,7 +477,7 @@ def _run_summary(filepath):
             return saved["summary"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    data = json.loads(filepath.read_text(encoding="utf-8"))
+    data = _read_run(filepath)
     fields = ("run_id", "experiment_name", "experiment_file", "status", "started_at",
               "finished_at", "total_duration", "total_steps", "completed_steps", "failed_steps",
               "persistence_status", "log_saved", "sample_record_saved", "persistence_errors")
@@ -492,21 +501,16 @@ def _run_summary(filepath):
 
 
 def get_experiment_run(run_id: str) -> Optional[dict]:
-    if not LOGS_DIR.exists():
-        return None
-    for filepath in LOGS_DIR.glob("*.json"):
+    for filepath in _log_paths():
         if _run_id_from_log_path(filepath) == run_id:
-            try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                return None
+            return _read_run(filepath)
     return None
 
 
 def delete_experiment_run(run_id: str) -> bool:
-    for filepath in LOGS_DIR.glob("*.json"):
+    for filepath in _log_paths():
         if _run_id_from_log_path(filepath) == run_id:
+            _read_run(filepath)
             # Keep the log as the retry anchor until linked sample removal succeeds.
             remove_sample_records_for_run_ids([run_id])
             (LOGS_DIR / "summaries" / filepath.name).unlink(missing_ok=True)
@@ -520,10 +524,8 @@ def delete_experiment_run(run_id: str) -> bool:
 
 
 def delete_all_experiment_runs() -> int:
-    if not LOGS_DIR.exists():
-        return 0
     count = 0
-    for filepath in list(LOGS_DIR.glob("*.json")):
+    for filepath in _log_paths():
         if delete_experiment_run(_run_id_from_log_path(filepath)):
             count += 1
     logger.info(f"Deleted {count} experiment logs")

@@ -16,11 +16,12 @@
 
       <p v-if="batchFilter">本批历史 · {{ batchFilter }}（含预充和正式组） <router-link to="/history">查看全部</router-link></p>
       <el-alert v-if="historyError" :title="historyError" type="error" :closable="false" />
-      <div v-if="runs.length === 0 && !loading" class="empty-state">
+      <div v-if="loading" class="empty-state">正在加载历史记录…</div>
+      <div v-else-if="runs.length === 0 && !historyError" class="empty-state">
         暂无历史记录，运行实验后自动保存
       </div>
 
-      <div v-else ref="historyTableShellRef">
+      <div v-else-if="runs.length > 0" ref="historyTableShellRef">
       <el-table :data="runs" stripe :max-height="historyTableMaxHeight" scrollbar-always-on style="width: 100%" @row-click="handleRowClick" @selection-change="handleSelectionChange">
         <el-table-column type="selection" width="48" />
         <el-table-column prop="run_id" label="Run ID" width="220" />
@@ -63,8 +64,10 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="detailVisible" :title="detailTitle" width="70%" top="5vh">
-      <div v-if="detailData">
+    <el-dialog v-model="detailVisible" :title="detailTitle" width="min(1100px, 94vw)" top="5vh">
+      <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
+      <div v-if="detailLoading" class="empty-state">正在加载记录详情…</div>
+      <div v-else-if="detailData">
         <el-descriptions :column="3" border size="small" style="margin-bottom: 16px">
           <el-descriptions-item label="Run ID">{{ detailData.run_id }}</el-descriptions-item>
           <el-descriptions-item label="状态">
@@ -239,7 +242,16 @@ const router=useRouter()
 const batchFilter=computed(()=>typeof route.query.batch_id==='string'?route.query.batch_id:'')
 const historyError=ref('')
 let historySequence=0
-watch(batchFilter,()=>{selectedRuns.value=[];void loadRuns()})
+let detailSequence=0
+let componentActive=true
+watch(batchFilter,()=>{
+  selectedRuns.value=[]
+  detailSequence++
+  detailVisible.value=false
+  detailData.value=null
+  detailError.value=''
+  void loadRuns()
+})
 const historyHeaderRef = ref<HTMLElement>()
 const historyTableShellRef = ref<HTMLElement>()
 const historyTableMaxHeight = ref<number>()
@@ -260,6 +272,17 @@ const exporting = ref(false)
 const detailVisible = ref(false)
 const detailData = ref<RunData | null>(null)
 const detailTitle = ref('')
+const detailLoading = ref(false)
+const detailError = ref('')
+watch(detailVisible, visible => {
+  if (!visible) {
+    detailSequence++
+    detailLoading.value=false
+    detailError.value=''
+    detailData.value=null
+    disposeReportCharts()
+  }
+})
 const reportTempChartRef = ref<HTMLElement>()
 const reportMicrowaveTempChartRef = ref<HTMLElement>()
 const reportMicrowavePowerChartRef = ref<HTMLElement>()
@@ -702,22 +725,26 @@ async function loadRuns() {
     }
     if(sequence===historySequence)runs.value = data
   } catch (e: any) {
-    if(sequence===historySequence){runs.value=[];historyError.value=`加载历史记录失败: ${e.message}`}
+    if(sequence===historySequence){runs.value=[];historyError.value=`加载历史记录失败：${e.response?.data?.detail || e.message}`}
   } finally {
     if(sequence===historySequence)loading.value = false
   }
 }
 
 async function deleteBatch(batchId: string) {
+  const generation = historySequence
   try {
-    await ElMessageBox.confirm('将删除本批全部预充、实验组、样品记录、参数快照和图表；实验自动化中的对应批次也会删除。此操作不可恢复。', '删除整批实验', { type: 'warning', confirmButtonText: '删除整批', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(`将删除批次 ${batchId} 的全部预充、实验组、样品记录、参数快照和图表；实验自动化中的对应批次也会删除。此操作不可恢复。`, '删除整批实验', { type: 'warning', confirmButtonText: '删除整批', cancelButtonText: '取消' })
   } catch { return }
+  if (!componentActive || generation !== historySequence || batchFilter.value !== batchId && batchFilter.value) return
   deleting.value = true
   try {
     await axios.delete(`/api/guided/${encodeURIComponent(batchId)}`)
     selectedRuns.value = []
+    detailSequence++
     detailVisible.value = false
-    ElMessage.success('整批实验已从两处历史删除')
+    detailData.value = null
+    ElMessage.success(`批次 ${batchId} 已从两处历史删除`)
     if (batchFilter.value === batchId) await router.replace('/history')
     else await loadRuns()
   } catch (e: any) { ElMessage.error(e.response?.data?.detail || '整批删除失败，请刷新后重试') }
@@ -725,14 +752,28 @@ async function deleteBatch(batchId: string) {
 }
 
 async function showDetail(row: RunData) {
+  const runId = row.run_id
+  const token = ++detailSequence
+  detailVisible.value = true
+  detailLoading.value = true
+  detailError.value = ''
+  detailData.value = null
+  detailTitle.value = `记录详情 - ${runId}`
+  disposeReportCharts()
   try {
-    const res = await axios.get(`/api/experiments/history/runs/${row.run_id}`)
+    const res = await axios.get(`/api/experiments/history/runs/${encodeURIComponent(runId)}`)
+    if (!componentActive || token !== detailSequence || !detailVisible.value) return
+    if (res.data?.run_id !== runId) throw new Error(`详情记录编号不一致：请求 ${runId}，收到 ${res.data?.run_id || '未知'}`)
     detailData.value = res.data
-    detailTitle.value = `${res.data.experiment_name} - ${res.data.run_id}`
-    detailVisible.value = true
+    detailTitle.value = `${res.data.experiment_name} - ${runId}`
     renderReportCharts()
   } catch (e: any) {
-    ElMessage.error(`加载详情失败: ${e.message}`)
+    if (componentActive && token === detailSequence && detailVisible.value) {
+      detailData.value = null
+      detailError.value = `加载详情失败：${e.response?.data?.detail || e.message}`
+    }
+  } finally {
+    if (token === detailSequence) detailLoading.value = false
   }
 }
 
@@ -766,22 +807,25 @@ async function exportSelectedRuns() {
 
 async function deleteRun(row: RunData) {
   if (deleting.value) return
+  const runId = row.run_id
+  const generation = historySequence
   try {
     await ElMessageBox.confirm(
-      `确定要删除实验记录 "${row.experiment_name}" (${row.run_id}) 吗？`,
+      `确定要删除实验记录 "${row.experiment_name}" (${runId}) 吗？`,
       '确认删除',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
     )
   } catch { return }
+  if (!componentActive || generation !== historySequence || !runs.value.some(item => item.run_id === runId)) return
 
   deleting.value = true
   try {
-    await axios.delete(`/api/experiments/history/runs/${row.run_id}`)
-    ElMessage.success('已删除')
-    selectedRuns.value = selectedRuns.value.filter(item => item.run_id !== row.run_id)
-    loadRuns()
+    await axios.delete(`/api/experiments/history/runs/${encodeURIComponent(runId)}`)
+    ElMessage.success(`已删除记录 ${runId}`)
+    selectedRuns.value = selectedRuns.value.filter(item => item.run_id !== runId)
+    await loadRuns()
   } catch (e: any) {
-    ElMessage.error(`删除失败: ${e.response?.data?.detail || e.message}`)
+    ElMessage.error(`删除失败：${e.response?.data?.detail || e.message}`)
   } finally {
     deleting.value = false
   }
@@ -790,6 +834,8 @@ async function deleteRun(row: RunData) {
 async function deleteSelectedRuns() {
   if (selectedRuns.value.length === 0 || deleting.value) return
   const selected = [...selectedRuns.value]
+  const generation = historySequence
+  const selectedIds = selected.map(row => row.run_id).sort().join('\n')
   try {
     await ElMessageBox.confirm(
       `确定要删除选中的 ${selected.length} 条实验历史记录吗？此操作不可恢复！`,
@@ -798,10 +844,11 @@ async function deleteSelectedRuns() {
     )
   } catch { return }
 
+  if (!componentActive || generation !== historySequence || selectedRuns.value.map(row => row.run_id).sort().join('\n') !== selectedIds) return
   deleting.value = true
   try {
     const results = await Promise.allSettled(
-      selected.map(row => axios.delete('/api/experiments/history/runs/' + row.run_id).then(() => row.run_id)),
+      selected.map(row => axios.delete('/api/experiments/history/runs/' + encodeURIComponent(row.run_id)).then(() => row.run_id)),
     )
     const deletedIds = new Set(
       results
@@ -830,31 +877,34 @@ async function deleteSelectedRuns() {
 
 async function deleteFromDetail() {
   if (!detailData.value || deleting.value) return
+  const runId = detailData.value.run_id
+  const token = detailSequence
   try {
     await ElMessageBox.confirm(
-      `确定要删除此实验记录 (${detailData.value.run_id}) 吗？`,
+      `确定要删除此实验记录 (${runId}) 吗？`,
       '确认删除',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
     )
   } catch { return }
+  if (!componentActive || token !== detailSequence || !detailVisible.value || detailData.value?.run_id !== runId) return
 
   deleting.value = true
   try {
-    const runId = detailData.value.run_id
-    await axios.delete(`/api/experiments/history/runs/${runId}`)
+    await axios.delete(`/api/experiments/history/runs/${encodeURIComponent(runId)}`)
     detailVisible.value = false
     selectedRuns.value = selectedRuns.value.filter(item => item.run_id !== runId)
-    ElMessage.success('已删除')
-    loadRuns()
+    ElMessage.success(`已删除记录 ${runId}`)
+    await loadRuns()
   } catch (e: any) {
-    ElMessage.error(`删除失败: ${e.response?.data?.detail || e.message}`)
+    ElMessage.error(`删除失败：${e.response?.data?.detail || e.message}`)
   } finally {
     deleting.value = false
   }
 }
 
 async function deleteAll() {
-  if (deleting.value) return
+  if (deleting.value || batchFilter.value) return
+  const generation = historySequence
   try {
     await ElMessageBox.confirm(
       '确定要清空所有实验历史及实验自动化中的批次档案、样品记录、参数快照和图表吗？此操作不可恢复！',
@@ -863,6 +913,7 @@ async function deleteAll() {
     )
   } catch { return }
 
+  if (!componentActive || generation !== historySequence || batchFilter.value) return
   deleting.value = true
   try {
     await axios.delete('/api/experiments/history/runs')
@@ -879,6 +930,7 @@ async function deleteAll() {
 }
 
 onMounted(() => {
+  componentActive=true
   loadRuns()
   window.addEventListener('resize', resizeHistoryTable)
   historyHeaderObserver = new ResizeObserver(resizeHistoryTable)
@@ -886,6 +938,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  componentActive=false
+  historySequence++
+  detailSequence++
   window.removeEventListener('resize', resizeHistoryTable)
   historyHeaderObserver?.disconnect()
   detailVisible.value = false
@@ -900,4 +955,7 @@ onUnmounted(() => {
 .card-header :deep(.el-button + .el-button) { margin-left: 0; }
 .selection-count { color: #606266; font-size: 13px; margin-right: 8px; }
 .empty-state { text-align: center; padding: 40px; color: #909399; }
+.history-page :deep(.el-dialog__body) { min-width: 0; overflow-x: auto; }
+.history-page :deep(.el-descriptions__content), .history-page :deep(.el-table .cell) { overflow-wrap: anywhere; word-break: break-word; }
+@media (max-width: 760px) { .history-page { padding: 10px; } .history-page :deep(.el-descriptions) { --el-descriptions-table-border: 1px solid var(--el-border-color-lighter); } .history-page :deep(.el-descriptions__label), .history-page :deep(.el-descriptions__content) { display: block; width: 100%; } }
 </style>

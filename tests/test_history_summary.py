@@ -145,3 +145,21 @@ def test_history_delete_preserves_yaml_recovery(batch_files, monkeypatch, clear_
         asyncio.run(operation)
     assert error.value.status_code == 409
     assert len(logs.list_experiment_runs()) == 2
+
+
+@pytest.mark.parametrize('invalid', ['mismatch', 'unreadable'])
+def test_bad_source_log_blocks_history_and_deletion_before_changes(batch_files, monkeypatch, invalid):
+    from src.web.api import experiments
+    monkeypatch.setattr(experiments, '_engines', {})
+    batch_id, path, record = batch_files
+    run_id = record['priming']['run_id']
+    log = logs.LOGS_DIR / (run_id + '_test.json')
+    log.write_text('{' if invalid == 'unreadable' else json.dumps({'run_id': record['groups'][0]['run_id']}))
+    before = {p: p.read_bytes() for p in logs.LOGS_DIR.glob('*.json')}
+    for operation in (experiments.get_history_runs, lambda: experiments.get_history_run(run_id),
+                      lambda: experiments.delete_history_run(run_id), lambda: api.delete_batch(batch_id),
+                      experiments.delete_all_history_runs):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(operation())
+        assert exc.value.status_code == 503
+        assert path.exists() and all(p.read_bytes() == data for p, data in before.items())

@@ -125,6 +125,15 @@ def stored_records(live):
         if not path.name.startswith("mwprogram_") or path.suffix != '.json':
             continue
         record = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(record, dict) or not re.fullmatch(r"mwprogram_[0-9a-f]{32}", path.stem)
+                or record.get("program_id") != path.stem
+                or not isinstance(record.get("device_id"), str) or not record["device_id"].strip()
+                or not isinstance(record.get("created_at"), str)
+                or not isinstance(record.get("request"), dict)
+                or not isinstance(record.get("state"), str)
+                or record["state"] not in TERMINAL | {"idle", "running", "paused", "interrupted"}
+                or any(type(record.get(flag, False)) is not bool for flag in ("cleanup_required", "recovery_required"))):
+            raise ValueError("Invalid microwave program record: " + path.name)
         if record["program_id"] not in live and (record["state"] not in TERMINAL or record.get("cleanup_required")):
             record.update(state="interrupted", recovery_required=True)
         records.append(record)

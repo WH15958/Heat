@@ -117,7 +117,8 @@ class PersistentExperimentEngine(ExperimentEngine):
 
     def _finalize_record(self):
         run = self.exp_logger.active_run
-        failed = (self.state == ExperimentState.FAILED or self._cleanup_result is not True
+        failed = (self.record['recovery_required'] or self.state == ExperimentState.FAILED
+                  or self._cleanup_result is not True
                   or self.record['persistence_status'] == 'error'
                   or (run is not None and run.persistence_status == 'error'))
         self.record.update(state=self.state.value, cleanup_required=self._cleanup_result is not True,
@@ -156,8 +157,12 @@ class PersistentExperimentEngine(ExperimentEngine):
         except Exception as exc:
             self.record.update(recovery_required=True, error=str(exc))
             return False
-        # A previous record-write failure requires explicit acknowledgement, even after retry.
+        # Retrying durable storage must never acknowledge a previous recovery lock.
         if self.state == ExperimentState.IDLE:
             self._state = ExperimentState.STOPPED
+        run = self.exp_logger.active_run
+        if (success and self.record['persistence_status'] == 'error' and run is not None
+                and run.finished_at and run.persistence_status == 'ok'):
+            self.record.update(persistence_status='ok', persistence_errors=[])
         self._finalize_record()
         return success and self.record['persistence_status'] == 'ok'

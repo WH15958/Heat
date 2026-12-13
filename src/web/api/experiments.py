@@ -424,12 +424,18 @@ async def get_history_runs(batch_id: str | None = None):
         run_ids.update(g["run_id"] for g in record.get("groups", []) if g.get("run_id"))
         if record.get("priming", {}).get("run_id"):
             run_ids.add(record["priming"]["run_id"])
-    return await asyncio.to_thread(list_experiment_runs, summary=True, batch_id=batch_id, run_ids=run_ids)
+    try:
+        return await asyncio.to_thread(list_experiment_runs, summary=True, batch_id=batch_id, run_ids=run_ids)
+    except OSError as exc:
+        raise HTTPException(503, "历史记录不可读或编号不一致，请检查日志及存储") from exc
 
 
 @router.get("/history/runs/{run_id}")
 async def get_history_run(run_id: str):
-    data = await asyncio.to_thread(get_experiment_run, run_id)
+    try:
+        data = await asyncio.to_thread(get_experiment_run, run_id)
+    except OSError as exc:
+        raise HTTPException(503, "实验日志不可读或编号不一致，请检查原文件") from exc
     if data is None:
         raise HTTPException(status_code=404, detail="Run not found")
     return data
@@ -447,7 +453,7 @@ async def delete_history_run(run_id: str):
         try:
             success = await asyncio.to_thread(delete_experiment_run, run_id)
         except OSError as exc:
-            raise HTTPException(503, "历史及样品记录删除未完成，请解除文件占用后重试") from exc
+            raise HTTPException(503, "历史及样品记录删除未完成，请检查记录编号、文件和存储后重试") from exc
         if not success:
             raise HTTPException(status_code=404, detail="Run not found")
         return {"success": True, "deleted": run_id}
@@ -464,13 +470,13 @@ async def delete_all_history_runs():
         batches = await asyncio.to_thread(records)
         if any(r.get("recovery_required") or r.get("cleanup_required") for r in batches):
             raise HTTPException(409, "存在待现场恢复的批次，不能清空历史记录")
-        count = len(await asyncio.to_thread(list_experiment_runs, summary=True))
-        for record in batches:
-            await delete_batch_locked(record["batch_id"])
         try:
+            count = len(await asyncio.to_thread(list_experiment_runs, summary=True))
+            for record in batches:
+                await delete_batch_locked(record["batch_id"])
             await asyncio.to_thread(delete_all_experiment_runs)
         except OSError as exc:
-            raise HTTPException(503, "历史及样品记录删除未完成，请解除文件占用后重试") from exc
+            raise HTTPException(503, "历史及样品记录删除未完成，请检查记录编号、文件和存储后重试") from exc
         return {"success": True, "deleted_count": count}
 
 

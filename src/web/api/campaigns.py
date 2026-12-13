@@ -1,7 +1,7 @@
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from src.campaigns.models import TrialStatus, validate_finite_numbers
 from src.campaigns.store import CampaignStore, CampaignStorageError
@@ -24,10 +24,13 @@ router = APIRouter(prefix="/campaigns", tags=["campaigns"], dependencies=[Depend
 store = CampaignStore()
 
 
+RequiredText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class CreateCampaignRequest(BaseModel):
-    name: str = Field(..., min_length=1)
+    name: RequiredText
     material_system: str = ""
-    objective_metric: str = Field(..., min_length=1)
+    objective_metric: RequiredText
     parameter_names: List[str] = Field(default_factory=list)
     notes: str = ""
 
@@ -46,7 +49,7 @@ class UpdateTrialRequest(BaseModel):
 
 class CreateCharacterizationRequest(BaseModel):
     trial_id: str
-    characterization_type: str = Field(..., min_length=1)
+    characterization_type: RequiredText
     metrics: Dict[str, Any]
     sample_id: str = ""
     raw_file_path: str = ""

@@ -207,8 +207,8 @@ def test_guided_exit_retries_failed_run_storage_without_replaying_steps(tmp_path
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('kind', ['ordinary', 'microwave'])
-def test_real_runner_exit_retries_persistence_without_replaying_execution(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize('kind,checkpoint_fails', [('ordinary', False), ('ordinary', True), ('microwave', False)])
+def test_real_runner_exit_retries_persistence_without_replaying_execution(tmp_path, monkeypatch, kind, checkpoint_fails):
     from src.desktop.lifecycle import DesktopShutdown
     from src.experiment import yaml_recovery, microwave_program
     from src.experiment.actions import ActionType, ExperimentStep
@@ -263,6 +263,12 @@ def test_real_runner_exit_retries_persistence_without_replaying_execution(tmp_pa
         assert (await coordinator.shutdown())['success'] is False
         assert run.persistence_status == 'error'
         monkeypatch.setattr(logging_module, 'write_sample_record', write_sample)
+        if checkpoint_fails:
+            with monkeypatch.context() as fault:
+                fault.setattr(yaml_recovery, 'write_record', Mock(side_effect=OSError('checkpoint locked')))
+                assert not (await coordinator.shutdown())['success']
+                assert runner.record['recovery_required'] and runner.record['persistence_status'] == 'error'
+                assert run.persistence_status == 'ok'
         result = await coordinator.shutdown()
         assert result['success'], result
         assert execution_facts(run) == frozen
@@ -272,6 +278,10 @@ def test_real_runner_exit_retries_persistence_without_replaying_execution(tmp_pa
         assert len(rows()) == 1
         if kind == 'ordinary':
             executor.execute.assert_awaited_once()
+            stored, = yaml_recovery.records({})
+            assert stored['recovery_required'] and not stored['cleanup_required']
+            assert stored['persistence_status'] == 'ok' and not stored['persistence_errors']
+            assert stored['run_id'] == run.run_id and stored['state'] == state.value
         else:
             assert dm.calls == calls
     asyncio.run(scenario())

@@ -108,3 +108,15 @@ def test_writer_rejects_nonfinite_without_replacing_original(campaign):
     with pytest.raises(ValueError):
         storage._write_json(storage.CAMPAIGNS_JSON, [{"x": float("nan")}])
     assert snapshot() == before
+
+
+@pytest.mark.parametrize('field', ['name', 'objective_metric', 'characterization_type'])
+def test_blank_required_text_cannot_create_records(campaign, field):
+    _, cid, tid, client = campaign
+    before = snapshot()
+    path, body = '/campaigns/', dict(name='new', objective_metric='score')
+    if field == 'characterization_type':
+        path, body = f'/campaigns/{cid}/characterizations', dict(trial_id=tid, metrics={'score': 0})
+    body[field] = ' \t　'
+    assert client.post(path, json=body).status_code == 422
+    assert snapshot() == before
