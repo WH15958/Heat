@@ -69,7 +69,7 @@ import turntableIcon from '../assets/theme/turntable.svg'
 import platformIcon from '../assets/theme/collection-platform.webp'
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import { turntableApi, turntableResult, type TurntableCommand, type TurntableState } from '../api/turntables'
-const props = defineProps<{ states: Record<string, TurntableState> }>()
+const props = defineProps<{ states: Record<string, TurntableState>; demo?: boolean }>()
 const emit = defineEmits<{ update: [state: TurntableState] }>()
 const axes = computed(() => Object.values(props.states).filter(a => a.collection_axis && a.collection_axis !== 'legacy'))
 const rotation = computed(() => axes.value.find(a => a.collection_axis === 'rotation'))
@@ -115,10 +115,17 @@ async function movePlatform(a: TurntableState, relative: boolean) {
     : { action: 'platform_absolute', position: absolutePosition.value, expected_position: a.position })
 }
 function failure(e: any) { ElMessage.error(typeof e.response?.data?.detail === 'string' ? e.response.data.detail : e.message || '请求失败') }
-async function refresh(a: TurntableState) { try { emit('update', (await turntableApi.read(a.device_id)).data) } catch (e) { emit('update', { ...a, read_ok: false }); failure(e) } }
-async function connect(a: TurntableState) { pending.value++; try { emit('update', (await turntableApi.connect(a.device_id)).data) } catch (e) { failure(e) } finally { pending.value-- } }
-async function disconnect(a: TurntableState) { pending.value++; try { emit('update', (await turntableApi.disconnect(a.device_id)).data) } catch (e) { failure(e) } finally { pending.value-- } }
+async function refresh(a: TurntableState) {
+  if (props.demo) return
+  try { emit('update', (await turntableApi.read(a.device_id)).data) } catch (e) { emit('update', { ...a, read_ok: false }); failure(e) } }
+async function connect(a: TurntableState) {
+  if (props.demo) return
+  pending.value++; try { emit('update', (await turntableApi.connect(a.device_id)).data) } catch (e) { failure(e) } finally { pending.value-- } }
+async function disconnect(a: TurntableState) {
+  if (props.demo) return
+  pending.value++; try { emit('update', (await turntableApi.disconnect(a.device_id)).data) } catch (e) { failure(e) } finally { pending.value-- } }
 async function send(a: TurntableState, body: TurntableCommand) {
+  if (props.demo) return
   if (body.action !== 'stop') {
     if (pending.value > 0) return
     if (body.action === 'home' ? !canHome.value
@@ -128,7 +135,9 @@ async function send(a: TurntableState, body: TurntableCommand) {
       : !canJog(a)) return
   }
   pending.value++; try { const result = (await turntableApi.command(a.device_id, body)).data; if (result.state) emit('update', result.state); if (result.result?.result === 'failed') ElMessage.error(result.result.error || '动作失败') } catch (e) { failure(e); await refresh(a) } finally { pending.value-- } }
-async function stopAll() { stopping.value = true; try { await Promise.all(axes.value.filter(a => a.connected).map(a => send(a, { action: 'stop' }))) } finally { stopping.value = false } }
+async function stopAll() {
+  if (props.demo) return
+  stopping.value = true; try { await Promise.all(axes.value.filter(a => a.connected).map(a => send(a, { action: 'stop' }))) } finally { stopping.value = false } }
 </script>
 
 <style scoped>

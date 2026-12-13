@@ -38,6 +38,7 @@ function page(storage = new Map<string, string>()) {
     '../utils/microwaveProgram': program,
     '../utils/pumpCalculations': {},
     '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false) }) },
+    '../composables/demoDevices': { isOfflineDemo: false, createDemoRegistry: () => ({}) },
     'element-plus': {
       ElMessage: { error: (m: string) => errors.push(m), success: () => {}, info: () => {} },
       ElMessageBox: { confirm: async (message: string) => { dialogs.push(message); await confirm() } },

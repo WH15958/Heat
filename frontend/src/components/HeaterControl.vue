@@ -1,5 +1,5 @@
 <template>
-  <el-card shadow="never" class="device-card heater-card">
+  <el-card shadow="never" class="device-card heater-card" :data-instrument="heaterId">
     <template #header>
       <div class="card-header">
         <div class="device-heading"><img :src="deviceArtwork" alt="" /><div><h2>加热器</h2><span>{{ heaterId }} 控制</span></div></div>

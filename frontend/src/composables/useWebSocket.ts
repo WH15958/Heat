@@ -215,8 +215,10 @@ function disconnect() {
   invalidateMonitor()
 }
 
-export function useWebSocket() {
+export function useWebSocket(options: { enabled?: boolean } = {}) {
+  const enabled = options.enabled !== false
   onMounted(() => {
+    if (!enabled) return
     refCount++
     if (refCount === 1) {
       connect()
@@ -224,6 +226,7 @@ export function useWebSocket() {
   })
 
   onUnmounted(() => {
+    if (!enabled) return
     refCount--
     if (refCount <= 0) {
       refCount = 0

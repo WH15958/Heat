@@ -31,9 +31,32 @@ test('legacy guided drafts preserve unfinished fields and ranges while opening C
   assert.equal(old.drainDirection,'CW')
 })
 
+test('saving a converted A/B draft preserves a separate four-lane draft and can be reopened',()=>{
+  const store=storage()
+  store.data.set(multi.legacyGuidedDraftKey,JSON.stringify(history.guidedHistoryDraft({axes:[[30],[35],[1],[2],[90],[10]]},'A/B')))
+  store.data.set(multi.guidedMultiDraftKey,'other draft')
+  const open=()=>view('views/MultiFeedPage.vue',{
+    '../experiment/guidedProgress':progress,
+    '../experiment/multiFeed':multi,'../experiment/batch':batch,'../experiment/testAutomation':timing,
+    'vue-router':{useRoute:()=>({path:'/experiment/batch',query:{new:'1',draft:'ab'}}),useRouter:()=>({})},
+  },{localStorage:store.localStorage,AbortController,setTimeout:()=>1,clearTimeout(){}},{standardGuided:true})
+  const p=open()
+  try {
+    assert.equal(p.state.lanes[1].temps.start,'35')
+    p.state.name.value='早期实验';p.state.saveDraft()
+    assert.equal(store.data.get(multi.guidedMultiDraftKey),'other draft')
+  } finally {p.dispose()}
+  const restored=open()
+  try {
+    assert.equal(restored.state.name.value,'早期实验')
+    assert.equal(restored.state.lanes[1].temps.start,'35')
+  } finally {restored.dispose()}
+})
+
 test('ordinary guided form posts four initial feeds to guided API and keeps drafts separate',async()=>{
   const store=storage(),posts:any[]=[],routes:any[]=[]
   const p=view('views/MultiFeedPage.vue',{
+    '../experiment/guidedProgress':progress,
     '../experiment/multiFeed':multi,'../experiment/batch':batch,'../experiment/testAutomation':timing,
     'vue-router':{useRoute:()=>({path:'/experiment/batch',query:{new:'1'}}),useRouter:()=>({replace:(r:any)=>routes.push(r)})},
     axios:{post:async(url:string,body:any)=>{posts.push({url,body:plain(body)});return {data:{batch_id:'normal',total_groups:1}}}},
@@ -60,10 +83,10 @@ test('ordinary guided form posts four initial feeds to guided API and keeps draf
   } finally {p.dispose()}
 })
 
-test('ordinary guided history shows and reuses C/D without entering evolved history',async()=>{
+test('combined history shows and reuses initial C/D feeds with their original settings',async()=>{
   const store=storage(),routes:any[]=[]
   const p=view('views/GuidedEntryPage.vue',{
-    '../experiment/multiFeed':multi,'../experiment/guidedHistory':history,'../experiment/guidedProgress':progress,
+    '../experiment/multiFeed':multi,'../experiment/testAutomation':timing,'../experiment/guidedHistory':history,'../experiment/guidedProgress':progress,
     'vue-router':{useRoute:()=>({query:{view:'history'}}),useRouter:()=>({push:(r:any)=>routes.push(r)})},
     axios:{get:async()=>({data:{state:'idle'}})},
   },{localStorage:store.localStorage})
@@ -105,5 +128,33 @@ for(const waitType of ['heater_pair_reached','heater_pair_stable'])test(`editor 
     s.removeHeaterTarget(0);await vue.nextTick();assert.equal(s.heaterTargets.value.length,1)
     assert.deepEqual(plain(s.localErrors.value),[])
     assert.equal(document.inspectSource(s.source.value).doc!.toJS().steps[0].wait.targets[0].device_id,'heater1')
+  } finally {p.dispose()}
+})
+
+test('four-feed progress keeps stale readings, cleanup and recovery distinct from completion',async()=>{
+  let offline=false
+  const data:any={batch_id:'demo',state:'running',progress:{activity:{wait_type:'heater_pair_reached'}}}
+  const p=view('views/MultiFeedPage.vue',{
+    '../experiment/guidedProgress':progress,'../experiment/multiFeed':multi,
+    '../experiment/batch':batch,'../experiment/testAutomation':timing,
+    'vue-router':{useRoute:()=>({path:'/experiment/batch/multi',query:{batch_id:'demo'}}),useRouter:()=>({})},
+    axios:{get:async()=>{if(offline)throw Error('offline');return {data:{...data}}}},
+  },{localStorage:storage().localStorage,AbortController,setTimeout:()=>1,clearTimeout(){}})
+  try {
+    const s=p.state
+    await s.refresh()
+    assert.equal(s.artwork.value,'warming')
+    data.state='paused';await s.refresh();assert.equal(s.stateLabel.value,'已暂停')
+    data.state='completed';data.cleanup_pending=true;await s.refresh()
+    assert.equal(s.stateLabel.value,'清理未确认')
+    data.cleanup_pending=false;data.recovery_required=true;await s.refresh()
+    assert.equal(s.stateLabel.value,'等待现场恢复')
+    data.recovery_required=false;await s.refresh();assert.equal(s.artwork.value,'complete')
+    offline=true;await s.refresh();assert.equal(s.stateLabel.value,'状态未知')
+    assert.equal(s.artwork.value,'offline')
+    offline=false;await s.refresh();assert.equal(s.stateLabel.value,'已完成')
+    assert.equal(s.artwork.value,'complete')
+    s.artNow.value=s.artReceived.value+6001
+    assert.equal(s.stateLabel.value,'状态未知')
   } finally {p.dispose()}
 })

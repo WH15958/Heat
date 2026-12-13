@@ -50,6 +50,7 @@ function page() {
     '../utils/microwaveProgram': program,
     '../utils/pumpCalculations': calculations,
     '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false), fresh: vue.ref(false) }) },
+    '../composables/demoDevices': { isOfflineDemo: false, createDemoRegistry: () => ({}) },
     'element-plus': { ElMessage: { error() {}, success() {}, info() {} }, ElMessageBox: { confirm: async () => { await behavior.confirm?.() } } },
   }
   const exports = {} as any

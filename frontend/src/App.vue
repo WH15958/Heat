@@ -3,12 +3,15 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import './styles/theme.css'
 import logo from './assets/theme/logo.webp'
-import character from './assets/theme/character.webp'
+import './styles/bloom.css'
+import BloomSettings from './BloomSettings.vue'
 import cat from './assets/theme/sleeping-cat.webp'
-import star from './assets/theme/star.webp'
-import bow from './assets/theme/bow.webp'
-import planet from './assets/theme/planet.webp'
-import flowers from './assets/theme/flowers.webp'
+import BloomCompanion from './BloomCompanion.vue'
+import { isOfflineDemo, previewLink } from './previewMode'
+
+const companion = ref(true)
+const bannerDock = ref(false)
+const outfit = ref(3)
 
 const route = useRoute()
 const menuOpen = ref(false)
@@ -20,12 +23,12 @@ const navigation = [
   { path: '/campaigns', label: '智能实验', icon: 'campaign', caption: '探索与记录' },
   { path: '/history', label: '实验历史', icon: 'history', caption: '实验档案' },
 ]
-const currentPage = computed(() => route.path.startsWith('/experiment/test') ? { label: '引导式（进化版）', caption: '分组进液与保温' } : route.path.startsWith('/experiment/batch') ? { label: '引导式实验', caption: '实验条件与固定流程' } : route.path === '/experiment/editor' ? { label: '实验编排', caption: '实验编排' } : navigation.find(item => item.path === route.path) || navigation[0]!)
+const currentPage = computed(() => route.path.startsWith('/experiment/batch') ? { label: '引导式实验', caption: '实验条件与固定流程' } : route.path === '/experiment/editor' ? { label: '搭建式实验', caption: '实验编排' } : navigation.find(item => item.path === route.path) || navigation[0]!)
 watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWith('/experiment')) experimentOpen.value = true })
 </script>
 
 <template>
-  <div class="heat-shell">
+  <div class="heat-shell" :class="{ 'bloom-quiet': !companion }" :data-page="route.path">
     <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
         <symbol id="dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
@@ -36,37 +39,45 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
       </defs>
     </svg>
     <a href="#main-content" class="skip-link">跳至主要内容</a>
-    <header class="app-header">
-      <RouterLink to="/" class="brand" aria-label="HEAT 实时仪表盘"><img :src="logo" alt="HEAT" /><span>实验控制平台</span></RouterLink>
-      <div class="header-page"><span class="header-divider"></span><span>{{ currentPage.label }}</span></div>
-      <img :src="character" class="header-character" alt="" />
-      <span class="header-caption">让每一次探索，都有迹可循</span>
-      <button class="mobile-menu" type="button" aria-controls="main-navigation" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">{{ menuOpen ? '收起导航' : '展开导航' }}</button>
-    </header>
-    <aside class="app-sidebar" :class="{ 'is-open': menuOpen }">
-      <span class="nav-caption">WORKSPACE</span>
+    <aside class="app-sidebar" :class="{ 'is-open': menuOpen }" @keydown.esc="menuOpen = false">
+      <RouterLink :to="previewLink('/')" class="brand" aria-label="HEAT 实时仪表盘"><img :src="logo" alt="HEAT" /><span>实验控制平台</span></RouterLink>
+      <button class="mobile-menu" type="button" aria-controls="main-navigation" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="menuOpen ? 'M5 5l14 14M5 19 19 5' : 'M3 5h18M3 12h18M3 19h18'" /></svg>{{ menuOpen ? '收起' : '导航' }}
+      </button>
+      <span class="nav-caption">工作空间</span>
       <nav id="main-navigation" aria-label="主导航">
         <template v-for="item in navigation" :key="item.path">
           <template v-if="item.path === '/experiment'">
-            <button class="nav-item experiment-toggle" :class="{ active: route.path.startsWith('/experiment') }" type="button" :aria-expanded="experimentOpen" aria-controls="experiment-navigation" @click="experimentOpen = !experimentOpen">
+            <button class="nav-item experiment-toggle" aria-label="实验自动化" title="实验自动化" :class="{ active: route.path.startsWith('/experiment') }" type="button" :aria-expanded="experimentOpen" aria-controls="experiment-navigation" @click="experimentOpen = !experimentOpen">
               <svg class="nav-icon" aria-hidden="true"><use href="#experiment" /></svg><span class="experiment-label">实验自动化</span><svg class="nav-chevron" :class="{ expanded: experimentOpen }" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
             </button>
             <div v-if="experimentOpen" id="experiment-navigation" class="experiment-subnav">
               <RouterLink to="/experiment/batch" :class="{active: route.path.startsWith('/experiment/batch')}" :aria-current="route.path.startsWith('/experiment/batch') ? 'page' : undefined">引导式实验</RouterLink>
-              <RouterLink to="/experiment/editor" :class="{active: route.path === '/experiment/editor' || route.path === '/experiment'}" :aria-current="route.path === '/experiment/editor' ? 'page' : undefined">搭建式</RouterLink>
-              <RouterLink to="/experiment/test" :class="{active: route.path.startsWith('/experiment/test')}">引导式（进化版）</RouterLink>
+              <RouterLink to="/experiment/editor" :class="{active: route.path === '/experiment/editor' || route.path === '/experiment'}" :aria-current="route.path === '/experiment/editor' ? 'page' : undefined">搭建式实验</RouterLink>
             </div>
           </template>
-          <RouterLink v-else :to="item.path" :title="item.label" class="nav-item" :class="{ active: route.path === item.path }">
-            <svg class="nav-icon" aria-hidden="true"><use :href="`#${item.icon}`" /></svg><span>{{ item.label }}</span><img v-if="route.path === item.path" :src="star" class="nav-star decoration" alt="" />
+          <RouterLink v-else :to="previewLink(item.path)" :aria-label="item.label" :title="item.label" class="nav-item" :class="{ active: route.path === item.path }">
+            <svg class="nav-icon" aria-hidden="true"><use :href="`#${item.icon}`" /></svg><span>{{ item.label }}</span>
           </RouterLink>
         </template>
       </nav>
-      <div class="sidebar-garden" aria-hidden="true"><img :src="flowers" class="decoration" alt="" /></div>
-      <div class="sidebar-foot"><img :src="planet" class="sidebar-planet decoration" alt="" /><span>HEAT LAB<br /><small>探索 · 控制 · 记录</small></span></div>
+      <div id="rail-dock"></div>
+      <div class="bloom-tools">
+        <BloomSettings v-model="companion" v-model:banner-dock="bannerDock" v-model:outfit="outfit" />
+      </div>
     </aside>
     <main id="main-content" class="app-main" :class="{ 'control-main': route.path === '/control' }" tabindex="-1">
-      <div class="page-heading"><div class="heading-title"><img :src="bow" class="heading-bow decoration" alt="" /><div><p>{{ currentPage.caption }}</p><h1>{{ currentPage.label }}</h1></div></div><span class="page-heading-note">HEAT / LABORATORY</span></div>
+      <header class="page-heading">
+        <div class="page-title">
+          <p>{{ currentPage.caption }}</p>
+          <h1>{{ currentPage.label }}</h1>
+          <div v-if="isOfflineDemo" class="preview-note">
+            <strong>离线演示</strong><span>{{ route.path === '/control' ? '模拟设备未连接，控制已禁用' : '模拟数据，不连接设备' }}</span>
+          </div>
+        </div>
+        <span v-if="companion" class="bloom-art" aria-hidden="true"></span>
+        <BloomCompanion v-if="companion" v-model:banner-dock="bannerDock" :outfit="outfit" :page="route.path" />
+      </header>
       <router-view />
       <div class="workspace-footer"><span>HEAT · 实验控制平台</span><img :src="cat" alt="" /></div>
     </main>
@@ -74,13 +85,13 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
 </template>
 
 <style scoped>
-.control-main { height: calc(100dvh - 80px); display: flex; flex-direction: column; overflow: hidden; padding-top: 12px; padding-bottom: 10px; }
-.control-main > .page-heading { display: none; }
+.control-main { height: calc(100dvh - var(--topbar)); display: flex; flex-direction: column; overflow: hidden; padding-bottom: 14px; }
 .control-main > .workspace-footer { display: none; }
 .control-main :deep(.control-panel) { flex: 1; min-height: 0; }
-@media (max-width: 767px) {
-  .control-main { height: calc(100dvh - 68px); }
-  .control-main > .page-heading { display: none; }
+@media (max-height: 620px) {
+  .control-main { height: auto; overflow: visible; }
+  .control-main :deep(.control-panel) { overflow: visible; }
+  .control-main :deep(.connection-bar) { position: sticky; top: var(--topbar); z-index: 10; }
 }
 .experiment-toggle { box-sizing: border-box; width: 100%; background: transparent; font-family: inherit; font-size: inherit; text-align: left; cursor: pointer; padding-right: 10px; gap: 10px; }
 .experiment-label { white-space: nowrap; flex-shrink: 0; }
@@ -89,5 +100,5 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
 .experiment-subnav { display: grid; gap: 4px; padding: 0 12px 12px 44px; }
 .experiment-subnav a { padding: 10px 14px; border-radius: 8px; color: #56738f; text-decoration: none; font-size: 14px; }
 .experiment-subnav a:hover, .experiment-subnav a.active { color: #147bc4; background: #e6f3ff; }
-@media (min-width: 769px) and (max-width: 1199px) { .nav-chevron { display: none; } .experiment-subnav { padding: 0 0 8px; } .experiment-subnav a { padding: 8px 2px; text-align: center; font-size: 12px; } }
+@media (min-width: 768px) and (max-width: 1199px) { .nav-chevron { display: none; } .experiment-subnav { padding: 0 0 8px; margin-inline: -4px; } .experiment-subnav a { padding: 8px 0; text-align: center; font-size: 12px; white-space: nowrap; } }
 </style>

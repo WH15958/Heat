@@ -1,22 +1,17 @@
 <template>
-  <div class="dashboard">
-    <el-alert v-if="demo" title="离线演示 · 全部为模拟数据，不连接设备、不发送控制命令" type="warning" :closable="false" show-icon />
-    <div class="trend-toolbar">
-      <span>{{ freshnessLabel }}</span>
-      <label>显示范围 <select v-model.number="windowSeconds"><option :value="60">最近 1 分钟</option><option :value="120">最近 2 分钟</option><option :value="300">最近 5 分钟</option><option :value="0">全部（最多 1800 点）</option></select></label>
-      <button type="button" @click="following = !following">{{ following ? '暂停跟随，查看历史' : '回到实时' }}</button>
-      <template v-if="demo"><button type="button" @click="demoPaused = !demoPaused">{{ demoPaused ? '恢复模拟数据' : '模拟数据中断' }}</button></template>
-    </div>
-    <p v-if="!wsConnected && lastReceived" class="stale-note">当前状态未知；灰色温度为上次有效读数，不能用于判断当前设备状态。曲线仅保留已收到的历史采样。</p>
+  <div class="dashboard" :data-monitor="monitorState" :data-empty="!dashboardDevices.length">
     <div class="device-workspace">
-      <nav class="device-selector" aria-label="选择监测设备">
-        <div class="selector-heading">设备列表 <span>{{ dashboardDevices.length }} 台</span></div>
-        <button v-for="item in deviceGroups" :key="item.key" type="button" class="device-choice" :class="{ selected: selectedDevice === item.key }" :aria-pressed="selectedDevice === item.key" @click="selectedDevice = item.key">
-          <span class="choice-heading"><strong>{{ item.name }}</strong><span class="connection-dot" :class="{ online: item.online }" /></span>
-          <span class="choice-meta">{{ item.summary }}</span>
-        </button>
-        <el-empty v-if="!dashboardDevices.length" description="暂无设备" :image-size="48" />
-      </nav>
+      <div class="monitor-bar">
+        <div class="sample-status" :class="{ paused: demoPaused }">
+          <strong>{{ communicationLabel }}</strong>
+          <span>{{ dataStatusLabel }}</span>
+          <span v-if="lastReceived">最后采样 {{ Math.max(0, Math.floor((clock - lastReceived) / 1000)) }} 秒前</span>
+        </div>
+        <span class="device-total">共 {{ dashboardDevices.length }} 台设备</span>
+        <button v-if="demo" type="button" @click="demoPaused = !demoPaused">{{ demoPaused ? '恢复模拟数据' : '模拟数据中断' }}</button>
+      </div>
+      <p v-if="!wsConnected && lastReceived" class="stale-note">当前状态未知；灰色温度为上次有效读数，不能用于判断当前设备状态。曲线仅保留已收到的历史采样。</p>
+      <DeviceStrip v-model="selectedDevice" :items="deviceGroups" :stale="!wsConnected" aria-label="选择监测设备" />
       <div class="device-detail">
       <div v-for="(valve, id) in dashboardValves" v-show="selectedDevice === 'valves'" :key="'v-' + id">
         <el-card class="device-card" shadow="hover">
@@ -60,40 +55,30 @@
           <p v-if="turntable.action?.error" class="valve-note">{{ turntable.action.error }}</p>
         </el-card>
       </div>
-      <div v-for="(heater, id) in dashboardHeaters" v-show="selectedDevice === 'heaters'" :key="'h-'+id">
-        <el-card shadow="hover" class="device-card">
-          <template #header>
-            <div class="card-header">
-              <div class="device-heading"><img :src="heaterArtwork" alt="" /><div><h2>加热器</h2><span>{{ id }} 监测</span></div></div>
-              <el-tag :type="heater.error ? 'danger' : heater.run_status === 'RUN' ? 'success' : 'info'" size="small">
-                {{ !deviceInfo('heaters', id)?.hasData ? deviceInfo('heaters', id)?.status : heater.error ? '异常' : heaterStatusLabel(heater.run_status) }}
-              </el-tag>
+      <section v-show="selectedDevice === 'heaters'" class="heater-grid" aria-label="加热器监测">
+        <article v-for="(heater, id) in dashboardHeaters" :key="id" class="heater-tile" :data-instrument="id">
+          <header>
+            <h2>{{ deviceInfo('heaters', id)?.name || id }}</h2>
+            <el-tag :type="!deviceInfo('heaters', id)?.hasData ? (deviceInfo('heaters', id)?.status === '读取失败' ? 'danger' : 'info') : heater.error ? 'danger' : heater.run_status === 'RUN' ? 'success' : 'info'" size="small">
+              {{ !deviceInfo('heaters', id)?.hasData ? deviceInfo('heaters', id)?.status : heater.error ? '异常' : heaterStatusLabel(heater.run_status) }}
+            </el-tag>
+          </header>
+          <div class="identity-note">{{ id }} · 串口 {{ heater.connection_port ?? '--' }}</div>
+          <div :class="{ 'stale-readings': !deviceInfo('heaters', id)?.hasData }">
+            <div class="primary-reading">
+              <strong>{{ heater.pv?.toFixed(1) ?? '--' }}<small>°C</small></strong>
+              <span>当前温度</span>
             </div>
-          </template>
-          <div :class="['heater-info', { 'stale-readings': !deviceInfo('heaters', id)?.hasData }]">
-            <div class="temp-block">
-              <span class="temp-label">当前温度</span>
-              <span class="temp-value">{{ heater.pv?.toFixed(1) ?? '--' }}°C</span>
+            <div class="secondary-readings">
+              <span>设定温度 <b>{{ heater.sv?.toFixed(1) ?? '--' }}°C</b></span>
+              <span>输出功率 <b>{{ heater.mv ?? '--' }}%</b></span>
             </div>
-            <div class="temp-block">
-              <span class="temp-label">设定温度</span>
-              <span class="temp-value target">{{ heater.sv?.toFixed(1) ?? '--' }}°C</span>
-            </div>
-            <div class="temp-block">
-              <span class="temp-label">输出功率</span>
-              <span class="temp-value">{{ heater.mv ?? '--' }}%</span>
-            </div>
-          </div>
-          <div class="alarms">
-            <el-tag type="info" size="small">串口 {{ heater.connection_port ?? '--' }}</el-tag>
           </div>
           <div v-if="heater.alarms?.length" class="alarms">
-            <el-tag v-for="alarm in heater.alarms" :key="alarm" type="warning" size="small" style="margin: 2px">
-              {{ alarm }}
-            </el-tag>
+            <el-tag v-for="alarm in heater.alarms" :key="alarm" type="warning" size="small">{{ alarm }}</el-tag>
           </div>
-        </el-card>
-      </div>
+        </article>
+      </section>
 
       <div v-for="(pump, id) in dashboardPumps" v-show="selectedDevice === 'pumps'" :key="'p-'+id">
         <el-card shadow="hover" class="device-card">
@@ -184,76 +169,53 @@
           </div>
         </el-card>
       </div>
-      <el-empty v-if="!dashboardDevices.length" description="暂无设备数据" />
+      <el-empty v-if="!dashboardDevices.length" :description="registryError ? '无法获取设备列表，请检查后台服务' : '暂无登记设备'">
+          <EmptyPreviewLink />
+        </el-empty>
 
-    <div class="chart-grid">
-      <div v-show="selectedDevice === 'heaters'">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>加热器实时温度曲线</span>
-              <div class="stream-status">
-              <el-tag :type="communicationTagType" size="small">
-                {{ communicationLabel }}
-              </el-tag>
-              <el-tag v-if="monitorState !== 'live'" :type="waitingForData ? 'info' : 'warning'" size="small">{{ dataStatusLabel }}</el-tag>
-              </div>
-            </div>
-          </template>
+      <el-card v-show="chartTitle" class="trend-card" shadow="never">
+        <template #header>
+          <div class="trend-toolbar">
+            <h2>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13h5l3-9 4 16 3-7h5" /></svg>
+              {{ chartTitle }}
+            </h2>
+            <el-tag v-if="monitorState !== 'live'" :type="waitingForData ? 'info' : 'warning'" size="small">{{ dataStatusLabel }}</el-tag>
+            <select v-model.number="windowSeconds" aria-label="显示范围">
+              <option :value="60">最近 1 分钟</option><option :value="120">最近 2 分钟</option>
+              <option :value="300">最近 5 分钟</option><option :value="0">全部（最多 1800 点）</option>
+            </select>
+            <button type="button" @click="following = !following">{{ following ? '暂停跟随，查看历史' : '回到实时' }}</button>
+          </div>
+        </template>
+        <div v-show="selectedDevice === 'heaters'">
           <p class="trend-note">{{ heaterCurveNote }}</p>
           <p v-if="!Object.keys(heaterDataMap).length" class="trend-empty">{{ waitingForData ? '等待首包有效温度数据' : '设备未连接或暂无有效温度数据' }}</p>
-          <div ref="heaterTempChartRef" style="width: 100%; height: 350px"></div>
-        </el-card>
-      </div>
-      <div v-show="selectedDevice === 'microwaves'">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>微波合成仪物料温度曲线</span>
-              <div class="stream-status">
-              <el-tag :type="communicationTagType" size="small">
-                {{ communicationLabel }}
-              </el-tag>
-              <el-tag v-if="monitorState !== 'live'" :type="waitingForData ? 'info' : 'warning'" size="small">{{ dataStatusLabel }}</el-tag>
-              </div>
-            </div>
-          </template>
+          <div ref="heaterTempChartRef" class="plot"></div>
+        </div>
+        <div v-show="selectedDevice === 'microwaves'">
           <p v-if="!Object.keys(microwaveDataMap).length" class="trend-empty">{{ waitingForData ? '等待首包有效温度数据' : '设备未连接或暂无有效温度数据' }}</p>
-          <div ref="microwaveTempChartRef" style="width: 100%; height: 350px"></div>
-        </el-card>
-      </div>
-      <div v-show="selectedDevice === 'pumps'">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>实时流量曲线</span>
-              <div class="stream-status">
-              <el-tag :type="communicationTagType" size="small">
-                {{ communicationLabel }}
-              </el-tag>
-              <el-tag v-if="monitorState !== 'live'" :type="waitingForData ? 'info' : 'warning'" size="small">{{ dataStatusLabel }}</el-tag>
-              </div>
-            </div>
-          </template>
-          <div ref="flowChartRef" style="width: 100%; height: 350px"></div>
-        </el-card>
-      </div>
-    </div>
+          <div ref="microwaveTempChartRef" class="plot"></div>
+        </div>
+        <div v-show="selectedDevice === 'pumps'"><div ref="flowChartRef" class="plot"></div></div>
+      </el-card>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import DeviceStrip from '../DeviceStrip.vue'
+import EmptyPreviewLink from '../EmptyPreviewLink.vue'
 import { computed, ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { init, type ECharts, type LineSeriesOption } from '../lib/echarts'
 import { useDashboardDemo } from '../composables/useDashboardDemo'
+import { isOfflineDemo } from '../composables/demoDevices'
 import { devicesApi } from '../api/devices'
 import { useWebSocket, type HeaterRealtimeData, type PumpRealtimeData, type PumpChannelData, type MicrowaveRealtimeData } from '../composables/useWebSocket'
 import type { SyringeState } from '../api/syringePumps'
 import { turntableResult, turntableWorkState, type TurntableState } from '../api/turntables'
 import { MONITOR_FRESHNESS_MS } from '../utils/monitorHistory'
-import heaterArtwork from '../assets/theme/heater.webp'
 import pumpArtwork from '../assets/theme/pump.webp'
 import syringePumpArtwork from '../assets/theme/syringe-pump.webp'
 import valveArtwork from '../assets/theme/valve.webp'
@@ -262,7 +224,7 @@ import turntableArtwork from '../assets/theme/turntable.svg'
 
 type TagType = 'success' | 'warning' | 'info' | 'danger'
 
-const demo = import.meta.env.DEV && new URLSearchParams(location.search).get('demo') === '1'
+const demo = isOfflineDemo
 const demoSource = demo ? useDashboardDemo() : null
 const dataSource = demoSource || useWebSocket()
 const realtimeData = 'monitorData' in dataSource ? dataSource.monitorData : dataSource.data
@@ -275,12 +237,10 @@ const windowSeconds = ref(120)
 const following = ref(true)
 const windowEnd = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | undefined
-const communicationLabel = computed(() => monitorState.value === 'connecting' ? '正在连接服务器'
+const communicationLabel = computed(() => demo ? (demoPaused.value ? '模拟数据已暂停' : '本地模拟采样') : monitorState.value === 'connecting' ? '正在连接服务器'
   : monitorState.value === 'disconnected' ? '服务器通信中断' : '服务器通信正常')
-const dataStatusLabel = computed(() => ({ connecting: '等待连接', waiting: '等待设备采样', live: '实时数据已更新', stale: '设备数据已过期', disconnected: '设备状态未知' })[monitorState.value])
+const dataStatusLabel = computed(() => demoPaused.value && monitorState.value === 'live' ? '等待新采样' : ({ connecting: '等待连接', waiting: '等待设备采样', live: '实时数据已更新', stale: '设备数据已过期', disconnected: '设备状态未知' })[monitorState.value])
 const waitingForData = computed(() => ['connecting', 'waiting'].includes(monitorState.value))
-const communicationTagType = computed<TagType>(() => monitorState.value === 'connecting' ? 'info' : monitorState.value === 'disconnected' ? 'danger' : 'success')
-const freshnessLabel = computed(() => `${communicationLabel.value} · ${dataStatusLabel.value}${lastReceived.value ? ` · 最后采样 ${Math.max(0, Math.floor((clock.value - lastReceived.value) / 1000))} 秒前` : ''}`)
 const { lastHeaters, lastMicrowaves } = monitorHistory
 
 function heaterStatusLabel(status?: string): string {
@@ -315,7 +275,9 @@ interface DashboardMicrowaveData extends MicrowaveRealtimeData {
 
 const registeredMicrowaves = ref<Record<string, RegisteredMicrowaveStatus>>({})
 const selectedDevice = ref('')
+const chartTitle = computed(() => ({ heaters: '加热器实时温度曲线', microwaves: '微波合成仪物料温度曲线', pumps: '实时流量曲线' })[selectedDevice.value])
 let initialSelectionReady = false
+const registryError = ref(false)
 const registeredDevices = ref<Record<string, Record<string, { connected: boolean; connection_port?: string; name?: string; configured?: boolean; channels?: Record<string, unknown> }>>>({})
 const registeredSyringes = ref<Record<string, SyringeState>>({})
 const registeredTurntables = ref<Record<string, TurntableState>>({})
@@ -354,8 +316,7 @@ const deviceGroups = computed(() => [
   const members = dashboardDevices.value.filter(device => device.key.startsWith(group.key + ':'))
   const connectedCount = members.filter(device => device.online).length
   const attention = [...new Set(members.map(device => device.status).filter(status => ['待配置', '读取失败', '故障', '状态未知'].includes(status)))]
-  return { ...group, count: members.length, online: connectedCount > 0,
-    summary: `${members.length} 台 · 已连接 ${connectedCount}/${members.length}${attention.length ? ' · ' + attention.join('、') : ''}` }
+  return { ...group, count: members.length, connectedCount, attention }
 }).filter(group => group.count > 0))
 function deviceInfo(kind: string, id: string) {
   return dashboardDevices.value.find(item => item.key === `${kind}:${id}`)
@@ -371,7 +332,7 @@ const heaterCurveNote = computed(() => {
     .filter(heater => !heater.error && Number.isFinite(heater.sv)).map(heater => heater.sv) : []
   const equalTargets = targets.length > 1 && targets.every(target => target === targets[0])
   return equalTargets ? `当前 ${targets.length} 台加热器均设为 ${targets[0]!.toFixed(1)}℃，设定曲线重合。实线为实测、虚线为设定；悬停可分别查看，点击图例可单独显示。`
-    : '每台加热器各有实测、设定两条曲线；数值相同时曲线会重合。实线为实测、虚线为设定；悬停可分别查看。'
+    : '实线为实测温度，虚线为设定温度。数值相同时曲线重合，悬停可查看各路读数。'
 })
 const dashboardPumps = computed<Record<string, Partial<PumpRealtimeData>>>(() => Object.fromEntries(
   dashboardDevices.value.filter(item => item.key.startsWith('pumps:')).map(item => {
@@ -513,22 +474,28 @@ async function refreshRegisteredDevices() {
     registeredSyringes.value = res.data.syringe_pumps || {}
     registeredTurntables.value = res.data.turntables || {}
     registeredMicrowaves.value = res.data.microwaves || {}
+    registryError.value = false
     if (!initialSelectionReady) {
       selectedDevice.value = deviceGroups.value[0]?.key || ''
       initialSelectionReady = true
     }
   } catch (error) {
+    registryError.value = true
     console.error('[Dashboard] 设备状态读取失败:', error)
   }
 }
 
 let resizeObserver: ResizeObserver | null = null
 
+const chartTooltip = {
+  trigger: 'axis' as const, confine: true, backgroundColor: '#fffffffa', borderColor: '#d5e2ef',
+  textStyle: { color: '#243e58', fontSize: 12 }, axisPointer: { lineStyle: { color: '#6988a5' } },
+}
 function temperatureAxis() {
   return { type: 'value' as const, name: '温度（℃）', axisLabel: { color: '#34465b', fontSize: 13 },
     min: ({ min }: { min: number }) => Math.floor((min - 5) / 10) * 10,
     max: ({ max }: { max: number }) => Math.ceil((max + 5) / 10) * 10,
-    splitLine: { lineStyle: { color: '#e2e8f0' } } }
+    splitLine: { lineStyle: { color: '#dbe6ef', type: 'dashed' as const } } }
 }
 function updateWindows() {
   for (const chart of [heaterTempChart, microwaveTempChart, flowChart]) chart?.setOption({ xAxis: { min: windowSeconds.value ? windowEnd.value - windowSeconds.value * 1000 : null, max: windowSeconds.value ? windowEnd.value : null } })
@@ -544,10 +511,10 @@ function initCharts() {
       heaterTempChart = init(heaterTempChartRef.value, undefined, { width: heaterTempChartRef.value.clientWidth || 400, height: 350 })
       heaterTempChart.setOption({
         animation: false,
-        tooltip: { trigger: 'axis' },
-        legend: { data: [], top: 0, left: 10, right: 10, type: 'plain', textStyle: { color: '#34465b', fontSize: 12 } },
+        tooltip: chartTooltip,
+        legend: { data: [], top: 0, left: 10, right: 10, type: 'scroll', itemGap: 14, itemWidth: 19, formatter: (name: string) => name.replace(/ · (实测|设定)温度$/, ' $1'), textStyle: { color: '#34465b', fontSize: 12 } },
         dataZoom: [{ type: 'inside', filterMode: 'none' }],
-        grid: { left: 60, right: 20, top: 80, bottom: 55 },
+        grid: { left: 60, right: 20, top: 64, bottom: 55 },
         xAxis: { type: 'time', name: '时间', nameLocation: 'middle', nameGap: 30, axisLabel: { color: '#34465b', fontSize: 13, hideOverlap: true, formatter: '{HH}:{mm}:{ss}' } },
         yAxis: temperatureAxis(),
         series: [],
@@ -558,7 +525,7 @@ function initCharts() {
       microwaveTempChart = init(microwaveTempChartRef.value, undefined, { width: microwaveTempChartRef.value.clientWidth || 400, height: 350 })
       microwaveTempChart.setOption({
         animation: false,
-        tooltip: { trigger: 'axis' },
+        tooltip: chartTooltip,
         legend: { data: [], top: 0, type: 'scroll', textStyle: { color: '#34465b', fontSize: 13 } },
         dataZoom: [{ type: 'inside', filterMode: 'none' }],
         grid: { left: 60, right: 20, top: 60, bottom: 55 },
@@ -572,7 +539,7 @@ function initCharts() {
       flowChart = init(flowChartRef.value, undefined, { width: flowChartRef.value.clientWidth || 400, height: 350 })
       flowChart.setOption({
         animation: false,
-        tooltip: { trigger: 'axis' },
+        tooltip: chartTooltip,
         legend: { data: [], top: 0, type: 'scroll', textStyle: { color: '#34465b', fontSize: 13 } },
         dataZoom: [{ type: 'inside', filterMode: 'none' }],
         grid: { left: 60, right: 20, top: 60, bottom: 55 },
@@ -625,20 +592,22 @@ watch(selectedDevice, async () => {
 })
 
 function renderCharts() {
+  const palette = getComputedStyle(document.documentElement)
   if (heaterTempChart) {
     const heaterSeries: LineSeriesOption[] = []
     const heaterLegend: string[] = []
     for (const [id, s] of Object.entries(heaterDataMap)) {
       if (selectedDevice.value !== 'heaters') continue
       if (s.pv.length === 0) continue
+      const color = (/^heater[1-4]$/.test(id) && palette.getPropertyValue(`--${id}`).trim()) || '#526782'
       heaterLegend.push(`${deviceInfo('heaters', id)?.name || id} · 实测温度`, `${deviceInfo('heaters', id)?.name || id} · 设定温度`)
       heaterSeries.push(
-        { name: `${deviceInfo('heaters', id)?.name || id} · 实测温度`, type: 'line', data: s.pv, smooth: false, showSymbol: true, symbol: 'circle', symbolSize: 4 },
-        { name: `${deviceInfo('heaters', id)?.name || id} · 设定温度`, type: 'line', data: s.sv, lineStyle: { type: 'dashed' }, showSymbol: true, symbol: heaterSeries.length === 0 ? 'diamond' : 'rect', symbolSize: heaterSeries.length === 0 ? 8 : 4 },
+        { name: `${deviceInfo('heaters', id)?.name || id} · 实测温度`, type: 'line', data: s.pv, color, lineStyle: { width: 2.5 }, smooth: false, connectNulls: false, showSymbol: true, symbol: 'circle', symbolSize: 3 },
+        { name: `${deviceInfo('heaters', id)?.name || id} · 设定温度`, type: 'line', data: s.sv, color, smooth: false, connectNulls: false, lineStyle: { type: 'dashed', width: 1.5 }, showSymbol: true, symbol: 'diamond', symbolSize: 3 },
       )
     }
     heaterTempChart.setOption(
-        { color: ['#2563eb', '#2563eb', '#d97706', '#d97706'], legend: { data: heaterLegend }, series: heaterSeries },
+        { legend: { data: heaterLegend }, series: heaterSeries },
         { replaceMerge: ['series'] }
       )
   }
@@ -651,7 +620,7 @@ function renderCharts() {
       if (s.temperature.length === 0) continue
       const name = `${deviceInfo('microwaves', id)?.name || id} · 物料温度`
       microwaveLegend.push(name)
-      microwaveSeries.push({ name, type: 'line', data: s.temperature, smooth: false, showSymbol: true, symbolSize: 4 })
+      microwaveSeries.push({ name, type: 'line', data: s.temperature, color: '#136fc9', lineStyle: { width: 2.5 }, connectNulls: false, smooth: false, showSymbol: true, symbolSize: 4 })
     }
     microwaveTempChart.setOption(
         { legend: { data: microwaveLegend }, series: microwaveSeries },
@@ -695,38 +664,39 @@ watch([() => monitorHistory.revision, selectedDevice, wsConnected], renderCharts
 .turntable-details { margin-top: 14px; font-size: 12px; color: var(--el-text-color-secondary); }
 .turntable-details summary { cursor: pointer; }
 .dashboard { padding: 0; }
-.device-workspace { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; align-items: start; }
-.device-selector { position: sticky; top: 88px; padding-right: 14px; border-right: 1px solid var(--el-border-color-light); min-width: 0; }
-.trend-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0 18px; color: #34465b; font-size: 14px; }
-.trend-toolbar button, .trend-toolbar select { border: 1px solid #b6cee6; background: white; color: #245483; border-radius: 6px; padding: 7px 10px; }
-.stale-readings { opacity: .5; }
-.stale-note, .trend-empty { color: #6b7280; font-size: 14px; }
-.trend-note { color: #52677c; font-size: 13px; line-height: 1.6; margin: 0 0 8px; }
-.stream-status { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.selector-heading { display: flex; justify-content: space-between; padding: 8px 12px 14px; font-size: 14px; font-weight: 600; }
-.selector-heading span { color: var(--el-text-color-secondary); font-size: 12px; }
-.device-choice { display: block; width: 100%; margin-bottom: 6px; padding: 12px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--el-text-color-regular); text-align: left; cursor: pointer; font: inherit; }
-.device-choice:hover { background: var(--el-fill-color-light); }
-.device-choice.selected { background: var(--el-color-primary-light-9); border-color: var(--el-color-primary-light-7); }
-.device-choice:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-.choice-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; }
-.choice-heading strong, .choice-meta { overflow-wrap: anywhere; }
-.connection-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--el-text-color-placeholder); }
-.connection-dot.online { background: var(--el-color-success); }
-.choice-meta { display: block; margin-top: 5px; color: var(--el-text-color-secondary); font-size: 12px; }
-.device-detail { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.device-workspace, .device-detail { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
+.monitor-bar, .sample-status, .trend-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.monitor-bar { font-size: 13px; color: #506780; }
+.sample-status { margin-right: auto; gap: 8px 14px; }
+.sample-status strong { display: flex; align-items: center; gap: 9px; color: #324c68; }
+.sample-status strong::before { content: ''; width: 8px; height: 8px; margin-left: 5px; border-radius: 50%; background: #8599ad; box-shadow: 0 0 0 4px #8599ad1a; }
+[data-monitor="live"] .sample-status:not(.paused) strong::before { background: #0aa77e; box-shadow: 0 0 0 4px #0aa77e18; }
+:is([data-monitor="stale"],[data-monitor="disconnected"]) .sample-status strong { color: #ac3928; }
+.sample-status span { padding-left: 12px; border-left: 1px solid #cad8e6; }
+.monitor-bar button, .trend-toolbar button, .trend-toolbar select { cursor: pointer; padding: 7px 12px; color: var(--bloom); border: 1px solid var(--edge); border-radius: 9px; background: white; font: inherit; }
+.monitor-bar button:hover, .trend-toolbar button:hover { border-color: var(--accent); }
+.stale-note, .trend-empty { margin: 0; font-size: 14px; }
+.trend-toolbar h2, .heater-tile h2 { display: flex; align-items: center; gap: 10px; margin: 0 auto 0 0; font-size: 17px; color: #213b5a; }
+.trend-toolbar svg { width: 24px; height: 24px; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.trend-card :deep(.el-card__header) { padding-block: 15px; background: white; }
+.trend-note { color: #52677c; font-size: 13px; line-height: 1.6; margin: 0 0 14px; }
+.plot { height: 350px; width: 100%; }
+.heater-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; }
+.heater-tile { --tint: var(--lane, #526782); padding: 16px 18px; border-radius: 17px; background: linear-gradient(155deg, color-mix(in srgb,var(--tint) 6%,white),white 65%); border: 1px solid color-mix(in srgb,var(--tint) 17%,white); box-shadow: 0 5px 16px #22456e05; font-size: 13px; color: #516780; overflow-wrap: anywhere; }
+.heater-tile header, .primary-reading, .secondary-readings { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.heater-tile h2::before { content: ''; width: 4px; height: 17px; border-radius: 4px; background: var(--tint); }
+.identity-note { margin-top: 6px; color: #5b718a; font-size: 12px; }
+.primary-reading { margin-block: 10px 14px; justify-content: flex-start; gap: 12px; }
+.primary-reading strong { font-size: clamp(32px,2.8vw,46px); color: var(--tint); line-height: 1.2; letter-spacing: -1px; }
+.primary-reading small { margin-left: 4px; font-size: .48em; font-weight: 600; vertical-align: .45em; }
+.secondary-readings { padding-top: 12px; border-top: 1px solid #e5edf5; }
+.secondary-readings b { font-size: 15px; color: #2d4664; }
+.stale-readings :is(strong,b), .microwave-info.stale-readings .metric-value { color: #687482; }
+.microwave-info.stale-readings { opacity: .65; }
+.alarms { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .device-card { margin-bottom: 0; }
-.device-detail :deep(.el-card__header) { min-height: 88px; display: flex; align-items: center; box-sizing: border-box; }
-.device-detail .card-header { width: 100%; }
-.chart-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.chart-grid > div { min-width: 0; }
-.card-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-.heater-info { display: flex; gap: 30px; justify-content: center; padding: 10px 0; }
-.temp-block { display: flex; flex-direction: column; align-items: center; }
-.temp-label { font-size: 12px; color: #909399; margin-bottom: 4px; }
-.temp-value { font-size: 28px; font-weight: bold; color: #303133; }
-.temp-value.target { color: #409eff; }
-.alarms { margin-top: 8px; text-align: center; }
+.device-card :deep(.el-card__header) { display: flex; align-items: center; }
+.device-detail .card-header { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pump-channels { padding: 5px 0; }
 .channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid #f0f0f0; }
 .channel-row:last-child { border-bottom: none; }
@@ -768,18 +738,30 @@ watch([() => monitorHistory.revision, selectedDevice, wsConnected], renderCharts
 .status-light.is-busy { --light-color: #e6a23c; }
 .valve-meta { display: flex; justify-content: space-between; margin-top: 18px; color: var(--el-text-color-secondary); font-size: 13px; }
 .valve-note { margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-@media (max-width: 900px) {
-  .valve-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .device-workspace, .chart-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .device-selector { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 0 0 12px; border-right: 0; border-bottom: 1px solid var(--el-border-color-light); }
-  .trend-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0 18px; color: #34465b; font-size: 14px; }
-.trend-toolbar button, .trend-toolbar select { border: 1px solid #b6cee6; background: white; color: #245483; border-radius: 6px; padding: 7px 10px; }
-.stale-readings { opacity: .5; }
-.stale-note, .trend-empty { color: #6b7280; font-size: 14px; }
-.selector-heading { grid-column: 1 / -1; padding: 0 2px 4px; }
-  .device-choice { margin: 0; padding: 10px; }
-  .heater-info { gap: 12px; flex-wrap: wrap; }
-  .temp-value { font-size: 22px; }
-  .microwave-info { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1299px) {
+  .heater-tile { padding: 14px; }
+  .secondary-readings b { display: block; margin-top: 4px; }
+}
+@media (max-width: 999px) {
+  .heater-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .valve-status-grid, .microwave-info { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+  .monitor-bar, .sample-status { font-size: 12px; gap: 8px; }
+  .sample-status span { padding-left: 6px; }
+  .device-workspace, .device-detail { gap: 10px; }
+  .monitor-bar button { margin-left: auto; padding: 5px 8px; }
+  .trend-toolbar { gap: 8px; font-size: 12px; }
+  .trend-toolbar h2 { flex-basis: 100%; }
+  .trend-toolbar select, .trend-toolbar button { max-width: 100%; padding-inline: 6px; }
+  .heater-tile { padding: 12px; font-size: 12px; }
+  .heater-tile h2 { font-size: 14px; gap: 5px; }
+  .identity-note { font-size: 11px; }
+  .primary-reading { gap: 4px; }
+  .primary-reading strong { font-size: 26px; }
+  .secondary-readings b { font-size: 14px; }
+}
+@media (max-width: 369px) {
+  .heater-grid { grid-template-columns: minmax(0,1fr); }
 }
 </style>

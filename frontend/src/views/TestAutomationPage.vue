@@ -1,9 +1,9 @@
 <template>
-  <div class="guided">
-    <header><div><h2>{{ showProgress ? '实验进度' : '测试自动化' }}</h2><p>{{ showProgress ? '回零与预充 → 到温复查与进料 → 微波反应 → 降温与收集 → 清洗与换瓶 → 收尾回零' : '前驱体加热 → 进料 → 微波反应 → 降温与收集 → 清洗 → 预充与排气 → 批次确认' }}</p></div><div class="header-actions"><el-button @click="router.push('/experiment/test')">返回实验入口</el-button><el-button v-if="batch.batch_id" @click="showProgress=!showProgress">{{ newDraft ? (showProgress ? '返回新实验设置' : '查看上次实验') : (showProgress ? '查看参数' : '查看实验进度') }}</el-button></div></header>
+  <div class="guided" :data-bloom="showProgress ? batchArtwork(batch, stale, activity?.wait_type) : 'setup'">
+    <header><div><h2>{{ showProgress ? '实验进度' : '引导式实验' }}</h2><p>{{ showProgress ? '回零与预充 → 到温复查与进料 → 微波反应 → 降温与收集 → 清洗与换瓶 → 收尾回零' : '前驱体加热 → 进料 → 微波反应 → 降温与收集 → 清洗 → 预充与排气 → 批次确认' }}</p></div><div class="header-actions"><el-button @click="router.push('/experiment/batch')">返回实验入口</el-button><el-button v-if="batch.batch_id" @click="showProgress=!showProgress">{{ newDraft ? (showProgress ? '返回新实验设置' : '查看上次实验') : (showProgress ? '查看参数' : '查看实验进度') }}</el-button></div></header>
     <p v-if="draftNotice" role="status">{{ draftNotice }}</p>
     <p v-if="delayLimitNotice&&!showProgress" class="notice" role="status">{{ delayLimitNotice }}</p>
-    <nav v-if="!showProgress"><button v-for="(name,i) in stages" :key="name" :class="{active:stage===i}"  :disabled="i>stage" @click="goBack(i)"><b>{{ i+1 }}</b>{{ name }}</button></nav>
+    <nav v-if="!showProgress" aria-label="实验步骤"><button v-for="(name,i) in stages" :key="name" :class="{active:stage===i, visited:i<stage}" :aria-current="stage===i?'step':undefined" :disabled="i>stage" @click="goBack(i)"><b>{{ i+1 }}</b><svg class="step-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="i<stage?'M5 12l4 4L19 6':setupIcons[i]" /></svg>{{ name }}</button></nav>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <section v-if="showProgress" class="run-panel" aria-label="实验进度">
       <div class="run-heading"><div><h3>{{ batch.experiment_name || batch.request?.experiment_name || batch.name || '未命名实验' }}</h3><p>{{ stateLabel }}</p><p class="batch-id">批次 {{ batch.batch_id }}</p></div><div class="run-actions">
@@ -224,7 +224,7 @@ import {collectionCapacity,collectionConfigError,collectionLocationLabel} from '
 import {estimateRuns,valuesFor as axisValues,microwaveHoldSeconds,microwaveRampSeconds,microwavePowerPercent,type Axis} from '../experiment/batch'
 import {estimateDrainSeconds} from '../experiment/drainEstimate'
 import {primingDrainForDisplay} from '../experiment/priming'
-import {activeStage,stageState,stageNames,stagePaths,staleStatus,batchExport,formatTemperature,temperatureReadingStatus,batchCompletionConfirmed,collectionStatusLabel,batchElapsedLabel} from '../experiment/guidedProgress'
+import {setupIcons,batchArtwork,activeStage,stageState,stageNames,stagePaths,staleStatus,batchExport,formatTemperature,temperatureReadingStatus,batchCompletionConfirmed,collectionStatusLabel,batchElapsedLabel} from '../experiment/guidedProgress'
 const router=useRouter(),stage=ref(0),selected=ref(0),error=ref(''),report=ref(''),validating=ref(false)
 const route=useRoute(),newDraft=ref(route.query.new==='1'),experimentName=ref('')
 const stages=['前驱体加热','前驱体进料','微波反应','产物收集','清洗与排液','预充与排气','批次确认']
@@ -377,7 +377,7 @@ const visibleGroups=computed(()=>progressGroups.value.filter(g=>showCompleted.va
 async function locateCurrent(){await nextTick();document.querySelector('.run-table tr.selected')?.scrollIntoView({block:'nearest'})}
 const resultCounts=computed(()=>({completed:completedGroups.value,failed:(batch.value.groups||[]).filter((g:any)=>g.state==='failed').length,unexecuted:Math.max(0,(batch.value.total_groups||0)-(batch.value.groups||[]).filter((g:any)=>g.state!=='pending').length)}))
 const exportingBatch=ref(false)
-function openBatchHistory(){router.push({path:'/experiment/test',query:{view:'history',batch_id:batch.value.batch_id}})}
+function openBatchHistory(){router.push({path:'/experiment/batch',query:{view:'history',batch_id:batch.value.batch_id}})}
 async function exportBatch(){
  if(exportingBatch.value)return
  exportingBatch.value=true

@@ -9,6 +9,8 @@ export const stagePaths=[
  'M12 3C9 8 5 12 5 16a7 7 0 0 0 14 0c0-4-4-8-7-13M9 16a3 3 0 0 0 3 3',
  'M20 11a8 8 0 1 0-2 7M20 4v7h-7M12 8v4l3 2',
 ]
+// Wizard order differs from the executor's stage order.
+export const setupIcons=[stagePaths[1],stagePaths[2],stagePaths[3],stagePaths[4],stagePaths[5],stagePaths[0], 'M5 3h14v18H5zM8 12l3 3 5-6']
 export function activeStage(batch:any):number {
  if(batch.phase==='preparing'||batch.progress?.step_id==='turntable_home_start')return 0
  if(['indexing','finishing'].includes(batch.phase)||['turntable_next','turntable_settle','turntable_home_finish'].includes(batch.progress?.step_id))return 6
@@ -82,4 +84,13 @@ export function temperatureReadingStatus(reading:any,waitType?:string):string {
  const reached=waitType==='heater_pair_reached'?reading.value>=reading.target:
   reading.tolerance!=null?Math.abs(reading.value-reading.target)<=reading.tolerance:reading.value<=reading.target
  return reached?'已达标':'等待达标'
+}
+
+// Presentation only. Never infer successful completion from elapsed time or group count.
+export function batchArtwork(batch:any, stale:boolean, waitType?:string) {
+ if(stale)return 'offline'
+ if(batch.stop_requested||batch.cleanup_pending||batch.cleanup_required||batch.cleanup_in_progress||batch.recovery_required||batch.error||batch.pause_pending)return 'neutral'
+ if(batchCompletionConfirmed(batch)&&batch.phase!=='priming')return 'complete'
+ if(batch.state!=='running')return 'neutral'
+ return waitType==='heater_pair_reached'||waitType==='microwave_temperature_reached'?'warming':'running'
 }

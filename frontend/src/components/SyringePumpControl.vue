@@ -1,5 +1,5 @@
 <template>
-  <section class="syringe-panel" :aria-label="`${state.name}控制`">
+  <section class="syringe-panel" :data-instrument="state.device_id" :aria-label="`${state.name}控制`">
     <div class="panel-heading">
       <div class="identity">
         <img :src="deviceArtwork" alt="" />
@@ -139,7 +139,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { syringeApi, syringeResult, type SyringeState } from '../api/syringePumps'
 import deviceArtwork from '../assets/theme/syringe-pump.webp'
 import { usePendingConfirmation } from '../composables/pendingConfirmation'
-const props = defineProps<{ state: SyringeState }>()
+const props = defineProps<{ state: SyringeState; demo?: boolean }>()
 const emit = defineEmits<{ update: [state: SyringeState] }>()
 const pending = ref(false)
 const confirmations = usePendingConfirmation()
@@ -169,8 +169,11 @@ watch(setting, key => {
   settingValue.value = { start_speed: 100, speed: 100, stop_speed: 50, acceleration: 14, speed_code: 11, microstep: 0, backlash: 0, dead_volume: 20 }[key] ?? 0
 })
 function error(e: any) { ElMessage.error(typeof e.response?.data?.detail === 'string' ? e.response.data.detail : e.message || '请求失败') }
-async function refresh() { try { emit('update', (await syringeApi.read(props.state.device_id)).data) } catch (e) { emit('update', { ...props.state, read_ok: false }); error(e) } }
+async function refresh() {
+  if (props.demo) return
+  try { emit('update', (await syringeApi.read(props.state.device_id)).data) } catch (e) { emit('update', { ...props.state, read_ok: false }); error(e) } }
 async function send(body: Record<string, unknown>, stop = false) {
+  if (props.demo) return
   if (stop) confirmations.cancel()
   if (pending.value && !stop) return
   pending.value = true
@@ -182,9 +185,14 @@ async function send(body: Record<string, unknown>, stop = false) {
     await refresh()
   } catch (e) { error(e) } finally { pending.value = false }
 }
-async function connect() { pending.value = true; try { const res = await syringeApi.connect(props.state.device_id); if (!res.data.success) throw new Error('设备返回连接失败'); emit('update', { ...props.state, connected: true, read_ok: false }); await refresh() } catch (e) { error(e) } finally { pending.value = false } }
-async function disconnect() { confirmations.cancel(); pending.value = true; try { await syringeApi.disconnect(props.state.device_id); await refresh() } catch (e) { error(e) } finally { pending.value = false } }
+async function connect() {
+  if (props.demo) return
+  pending.value = true; try { const res = await syringeApi.connect(props.state.device_id); if (!res.data.success) throw new Error('设备返回连接失败'); emit('update', { ...props.state, connected: true, read_ok: false }); await refresh() } catch (e) { error(e) } finally { pending.value = false } }
+async function disconnect() {
+  if (props.demo) return
+  confirmations.cancel(); pending.value = true; try { await syringeApi.disconnect(props.state.device_id); await refresh() } catch (e) { error(e) } finally { pending.value = false } }
 async function initialize() {
+  if (props.demo) return
   if (!canInitialize.value) return
   const body = { action: 'initialize', direction: direction.value, initialization_code: initCode.value, confirm: true, timeout: timeout.value }
   if (!await confirmations.confirm('write', () => ElMessageBox.confirm('初始化会将活塞移向上端并切阀。请确认安装、液路和现场看护，过载原因已排除。', '初始化确认', { type: 'warning' }),
@@ -192,14 +200,19 @@ async function initialize() {
   await send(body)
 }
 async function storeProgram() {
+  if (props.demo) return
   if (!canControl.value) return
   const body = { action: 'program_store', program: program.value, name: programName.value, slot: slot.value, confirm: true, timeout: timeout.value }
   if (!await confirmations.confirm('write', () => ElMessageBox.confirm(`写入EEPROM槽位 ${body.slot} 会覆盖该槽位；确认上电自动运行已按现场要求禁用。`, '存储确认', { type: 'warning' }),
     () => canControl.value && body.program === program.value && body.name === programName.value && body.slot === slot.value && body.timeout === timeout.value)) return
   await send(body)
 }
-async function diagnose() { try { details.value = JSON.stringify((await syringeApi.diagnostics(props.state.device_id)).data, null, 2) } catch (e) { error(e) } }
-async function loadPrograms() { try { details.value = JSON.stringify((await syringeApi.programs(props.state.device_id)).data, null, 2); ElMessage.info('登记程序已显示在诊断区') } catch (e) { error(e) } }
+async function diagnose() {
+  if (props.demo) return
+  try { details.value = JSON.stringify((await syringeApi.diagnostics(props.state.device_id)).data, null, 2) } catch (e) { error(e) } }
+async function loadPrograms() {
+  if (props.demo) return
+  try { details.value = JSON.stringify((await syringeApi.programs(props.state.device_id)).data, null, 2); ElMessage.info('登记程序已显示在诊断区') } catch (e) { error(e) } }
 </script>
 
 <style scoped>

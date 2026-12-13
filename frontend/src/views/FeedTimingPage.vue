@@ -1,7 +1,7 @@
 <template>
   <main class="timing">
     <header><div><h2>四路时序模拟</h2><p>使用虚拟泵核对每组进料时序。模拟参数仅在本页使用。</p></div>
-      <router-link to="/experiment/test">返回引导式入口</router-link></header>
+      <router-link to="/experiment/batch">返回引导式入口</router-link></header>
     <form @submit.prevent="simulate">
       <h3>本批进料端</h3>
       <div class="lanes">

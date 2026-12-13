@@ -62,15 +62,16 @@ test('older progress cannot replace a newer batch or clear a failed stop warning
   } finally { p.unmount() }
 })
 
-for (const page of ['GuidedEntryPage', 'TestAutomationEntryPage']) {
-  test(`${page} ignores old list responses and reports unavailable drafts`, async () => {
+for (const source of ['guided', 'test-automation']) {
+  test(`unified entry ignores old ${source} responses and reports unavailable drafts`, async () => {
     const old = deferred()
     let first = true
     const route = vue.reactive({ query: {} as Record<string, string> })
-    const p = view(`views/${page}.vue`, { ...guidedImports,
+    const p = view('views/GuidedEntryPage.vue', { ...guidedImports,
       'vue-router': { useRoute: () => route, useRouter: () => ({ push() {} }) },
       axios: { get: async (url: string) => {
         if (url.endsWith('/batches')) return { data: [] }
+        if (url !== `/api/${source}/current`) return { data: { state: 'idle' } }
         if (first) { first = false; return old.promise }
         return { data: { state: 'running' } }
       } },

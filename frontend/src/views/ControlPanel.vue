@@ -1,14 +1,14 @@
 <template>
-  <div class="control-panel">
+  <div class="control-panel" :class="{ 'offline-demo': demo }">
     <el-alert v-if="paramsStorageError" :title="paramsStorageError" type="warning" :closable="false" show-icon />
     <el-alert v-if="deviceLoadError" :title="deviceLoadError" type="error" :closable="false" show-icon>
       <template #default><el-button size="small" type="danger" @click="refreshDevices()" :loading="deviceLoading">重试读取设备列表</el-button></template>
     </el-alert>
     <section class="connection-bar" aria-label="设备连接">
-      <div class="connection-bar-heading"><div><strong>设备控制</strong><span>已连接 {{ controlDeviceEntries.filter(d => d.connected).length }} / {{ controlDeviceEntries.length }} 台</span></div>
+      <div class="connection-bar-heading"><div><strong>设备连接</strong><span>已连接 {{ controlDeviceEntries.filter(d => d.connected).length }} / {{ controlDeviceEntries.length }} 台</span></div>
         <div class="connection-actions">
-        <el-button type="primary" :loading="connectionBatch.running.value" :disabled="connectionBatch.pending.size > 0" @click="connectAll">一键连接全部设备</el-button>
-        <el-button type="danger" plain @click="emergencyStop">紧急停止所有设备</el-button>
+        <el-button type="primary" :loading="connectionBatch.running.value" :disabled="demo || connectionBatch.pending.size > 0" @click="connectAll">一键连接全部设备</el-button>
+        <el-button type="danger" plain :disabled="demo" @click="emergencyStop">紧急停止所有设备</el-button>
         </div>
       </div>
       <p v-if="connectionBatch.message.value" role="status" aria-live="polite">{{ connectionBatch.message.value }} <span v-if="connectionBatch.total.value">{{ connectionBatch.results.value.length }} / {{ connectionBatch.total.value }}</span></p>
@@ -20,16 +20,8 @@
       </details>
     </section>
     <div class="device-workspace">
-      <nav class="device-selector" aria-label="选择控制设备">
-        <div class="selector-heading">设备列表 <span>{{ controlDeviceEntries.length }} 台</span></div>
-        <button v-for="item in controlDevices" :key="item.key" type="button" class="device-choice" :class="{ selected: selectedDevice === item.key }" :aria-pressed="selectedDevice === item.key" @click="selectedDevice = item.key">
-          <span class="choice-heading"><strong>{{ item.name }}</strong><span class="connection-dot" :class="{ online: item.connected }" /></span>
-          <span class="choice-meta">{{ item.summary }}</span>
-        </button>
-        <p v-if="deviceLoading && !controlDevices.length" class="device-list-hint">正在读取设备列表…</p>
-        <el-empty v-else-if="!deviceLoadError && !controlDevices.length" description="暂无设备" :image-size="48" />
-      </nav>
-      <div class="device-detail">
+      <DeviceStrip v-model="selectedDevice" :items="controlDevices" aria-label="选择控制设备" />
+      <fieldset class="device-detail" :disabled="demo">
         <section v-if="Object.keys(devices.heaters).length" v-show="selectedDevice === 'heater'" aria-label="加热器设备">
           <HeaterControl
             v-for="(heater, id) in devices.heaters"
@@ -74,21 +66,26 @@
           @stop-all="stopPumpAll"
         />
         <section v-show="selectedDevice === 'valve'" aria-label="三通阀设备">
-          <ValveControl v-for="(valve, id) in valves" :key="id" :valve-id="id" :state="valve" @update="updateValve" />
+          <ValveControl v-for="(valve, id) in valves" :key="id" :valve-id="id" :state="valve" :demo="demo" @update="updateValve" />
         </section>
         <div v-show="selectedDevice === 'syringe'">
-          <SyringePumpGroup ref="syringeGroup" @devices="syringeDevices = $event" />
+          <SyringePumpGroup ref="syringeGroup" :demo="demo" @devices="syringeDevices = $event" />
         </div>
         <div v-show="selectedDevice === 'turntable'">
-          <TurntableGroup ref="turntableGroup" @devices="turntableDevices = $event" />
+          <TurntableGroup ref="turntableGroup" :demo="demo" @devices="turntableDevices = $event" />
         </div>
-        <el-empty v-if="!controlDevices.length" description="暂无可控制设备" />
-      </div>
+        <p v-if="deviceLoading && !controlDevices.length" class="device-list-hint">正在读取设备列表…</p>
+        <el-empty v-else-if="!controlDevices.length" :description="deviceLoadError ? '无法获取设备列表，请检查后台服务' : '暂无登记设备'">
+          <EmptyPreviewLink />
+        </el-empty>
+      </fieldset>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import DeviceStrip from '../DeviceStrip.vue'
+import EmptyPreviewLink from '../EmptyPreviewLink.vue'
 import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { devicesApi, FLOW_UNITS, PUMP_MODES, TUBE_MODELS, type MicrowaveMode, type PumpMode } from '../api/devices'
 import { hostedMicrowavePayload, microwaveProgramPayload, microwaveProgramKey, microwaveProgramConfigured, type MicrowaveProgram, type MicrowaveSegmentConfig } from '../utils/microwaveProgram'
@@ -106,12 +103,14 @@ import { turntableApi, type TurntableState } from '../api/turntables'
 import { createConnectionBatch, connectionBatchKey, type ConnectionTarget } from '../composables/connectionBatch'
 import { normalizeTubeSegmentLengths } from '../utils/pumpCalculations'
 import { confirmationEpochKey, usePendingConfirmation } from '../composables/pendingConfirmation'
+import { createDemoRegistry, isOfflineDemo } from '../composables/demoDevices'
 
 const confirmationEpoch = ref(0)
 provide(confirmationEpochKey, confirmationEpoch)
 const confirmations = usePendingConfirmation(confirmationEpoch)
 function cancelConfirmations() { confirmations.cancel(); confirmationEpoch.value++ }
 const paramsStorageError = ref('')
+const demo = isOfflineDemo
 
 const valves = reactive<Record<string, ValveState>>({})
 function updateValve(id: string, state: ValveState) { valves[id] = state }
@@ -121,6 +120,7 @@ const syringeGroup = ref<{ update: (state: SyringeState) => void }>()
 const turntableGroup = ref<{ update: (state: TurntableState) => void }>()
 
 async function connectAll() {
+  if (demo) return
   await connectionBatch.run(async () => {
     const registry = (await devicesApi.list()).data
     applyDeviceData(registry)
@@ -185,7 +185,7 @@ async function connectAll() {
 
 const STORAGE_KEY = 'heat_control_params'
 
-const { data: realtimeData, fresh: wsConnected } = useWebSocket()
+const { data: realtimeData, fresh: wsConnected } = useWebSocket({ enabled: !demo })
 watch(realtimeData, payload => {
   for (const [id, state] of Object.entries(payload?.valves || {})) {
     if (valves[id]) valves[id] = { ...valves[id], ...state }
@@ -323,8 +323,7 @@ const controlDevices = computed(() => [
   const members = controlDeviceEntries.value.filter(device => device.key.startsWith(group.key + ':'))
   const connectedCount = members.filter(device => device.connected).length
   const attention = [...new Set(members.map(device => device.status).filter(status => ['待配置', '连接异常', '故障', '状态未知', '运行中'].includes(status)))]
-  return { ...group, count: members.length, connected: connectedCount > 0,
-    summary: `${members.length} 台 · 已连接 ${connectedCount}/${members.length}${attention.length ? ' · ' + attention.join('、') : ''}` }
+  return { ...group, count: members.length, connectedCount, attention }
 }).filter(group => group.count > 0))
 watch(controlDevices, items => {
   if (!initialSelectionReady) return
@@ -416,6 +415,7 @@ function normalizeChannelFlow(channel: ChannelConfig) {
 }
 
 function saveParams() {
+  if (demo) return
   const params: Record<string, any> = {}
   for (const [pumpId, pump] of Object.entries(devices.pumps)) {
     params[pumpId] = {}
@@ -456,6 +456,7 @@ function saveParams() {
 }
 
 function restoreParams() {
+  if (demo) return
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return
@@ -617,7 +618,7 @@ async function refreshDevices(refreshUnresolvedBindings = true) {
   deviceLoading.value = true
   deviceLoadError.value = ''
   try {
-    const res = await devicesApi.list()
+    const res = demo ? { data: createDemoRegistry() } : await devicesApi.list()
     if (!confirmations.isActive() || request !== deviceRequest) return
     const data = res.data
     applyDeviceData(data)
@@ -629,7 +630,7 @@ async function refreshDevices(refreshUnresolvedBindings = true) {
       restoreParams()
       paramsRestored = true
     }
-    if (refreshUnresolvedBindings && hasUnresolvedBinding(data)) {
+    if (!demo && refreshUnresolvedBindings && hasUnresolvedBinding(data)) {
       const refreshed = await devicesApi.refreshBindings()
       if (!confirmations.isActive() || request !== deviceRequest) return
       applyDeviceData(refreshed.data)
@@ -647,7 +648,7 @@ async function refreshDevices(refreshUnresolvedBindings = true) {
 let programTimer: ReturnType<typeof setInterval> | undefined
 let readingPrograms = false
 async function refreshMicrowavePrograms() {
-  if (readingPrograms || !confirmations.isActive()) return
+  if (demo || readingPrograms || !confirmations.isActive()) return
   readingPrograms = true
   try {
     for (const id of Object.keys(devices.microwaves)) {
@@ -660,6 +661,12 @@ async function refreshMicrowavePrograms() {
 onMounted(async () => {
   await refreshDevices()
   if (!confirmations.isActive()) return
+  if (demo) {
+    const simulated = createDemoRegistry()
+    for (const state of Object.values(simulated.syringe_pumps as Record<string, SyringeState>)) syringeGroup.value?.update(state)
+    for (const state of Object.values(simulated.turntables as Record<string, TurntableState>)) turntableGroup.value?.update(state)
+    return
+  }
   await refreshMicrowavePrograms()
   if (!confirmations.isActive()) return
   programTimer = setInterval(() => { if (confirmations.isActive()) void refreshMicrowavePrograms() }, 1000)
@@ -686,7 +693,15 @@ function ensureBindingResolved(resolved: boolean | undefined, label: string, bin
   return false
 }
 
+function blockDemoAction(): boolean {
+  if (!demo) return false
+  ElMessage.info('离线演示仅用于查看界面，不发送设备控制命令。')
+  return true
+}
+
 async function confirmHeaterOperation(id: string, action: string, detail: string): Promise<boolean> {
+  if (blockDemoAction()) return false
+
   const heater = devices.heaters[id]
   const snapshot = JSON.stringify([heater.targetTemp, heater.minTemperature, heater.maxTemperature])
   return confirmations.confirm(`heater:${id}`, () => ElMessageBox.confirm(
@@ -739,6 +754,8 @@ async function confirmPumpStart(pumpId: string, channel: number, effectiveFlowRa
 }
 
 async function connectHeater(id: string) {
+  if (blockDemoAction()) return
+
   if (!ensureBindingResolved(devices.heaters[id].bindingResolved, '加热器' + id, devices.heaters[id].bindingLabel)) return
   devices.heaters[id].connectionError = null
   devices.heaters[id].loading = true
@@ -763,6 +780,8 @@ async function connectHeater(id: string) {
 }
 
 async function disconnectHeater(id: string) {
+  if (blockDemoAction()) return
+
   confirmations.cancel()
   devices.heaters[id].loading = true
   const progressMessage = ElMessage({
@@ -790,6 +809,8 @@ async function disconnectHeater(id: string) {
 }
 
 async function setTemp(id: string, temp: number) {
+  if (blockDemoAction()) return
+
   const heater = devices.heaters[id]
   if (!ensureConnected(heater.connected, '加热器 ' + id, heaterConnectionPort(id))) return
   if (!Number.isFinite(heater.minTemperature) || !Number.isFinite(heater.maxTemperature)) {
@@ -814,6 +835,8 @@ async function setTemp(id: string, temp: number) {
 }
 
 async function startHeater(id: string) {
+  if (blockDemoAction()) return
+
   const heater = devices.heaters[id]
   if (heater.starting || heater.stopping) return
   if (!ensureConnected(heater.connected, '加热器 ' + id, heaterConnectionPort(id))) return
@@ -834,6 +857,8 @@ async function startHeater(id: string) {
 }
 
 async function stopHeater(id: string) {
+  if (blockDemoAction()) return
+
   confirmations.cancel()
   const heater = devices.heaters[id]
   if (!ensureConnected(heater.connected, '加热器 ' + id, heaterConnectionPort(id))) return
@@ -853,6 +878,8 @@ async function stopHeater(id: string) {
 }
 
 async function connectPump(id: string) {
+  if (blockDemoAction()) return
+
   if (!ensureBindingResolved(devices.pumps[id].bindingResolved, '蠕动泵' + id, devices.pumps[id].bindingLabel)) return
   devices.pumps[id].connectionError = null
   devices.pumps[id].loading = true
@@ -876,6 +903,8 @@ async function connectPump(id: string) {
 }
 
 async function disconnectPump(id: string) {
+  if (blockDemoAction()) return
+
   cancelPumpStarts(id)
   devices.pumps[id].loading = true
   try {
@@ -902,6 +931,8 @@ function cancelPumpStarts(pumpId?: string) {
 }
 
 async function startPumpChannel(pumpId: string, channel: number) {
+  if (blockDemoAction()) return
+
   const pump = devices.pumps[pumpId]
   if (!ensureConnected(pump.connected, '蠕动泵 ' + pumpId, pumpConnectionPort(pumpId))) return
   const channelState = devices.pumps[pumpId].channels[channel]
@@ -963,6 +994,8 @@ async function startPumpChannel(pumpId: string, channel: number) {
 }
 
 async function stopPumpChannel(pumpId: string, channel: number) {
+  if (blockDemoAction()) return
+
   pendingPumpStarts.delete(`${pumpId}:${channel}`)
   const pump = devices.pumps[pumpId]
   if (!ensureConnected(pump.connected, '蠕动泵 ' + pumpId, pumpConnectionPort(pumpId))) return
@@ -983,6 +1016,8 @@ async function stopPumpChannel(pumpId: string, channel: number) {
 }
 
 async function stopPumpAll(pumpId: string) {
+  if (blockDemoAction()) return
+
   cancelPumpStarts(pumpId)
   const pump = devices.pumps[pumpId]
   if (!ensureConnected(pump.connected, '蠕动泵 ' + pumpId, pumpConnectionPort(pumpId))) return
@@ -1059,6 +1094,8 @@ function validateMicrowaveProgram(microwave: MicrowaveDeviceState): boolean {
 }
 
 async function connectMicrowave(id: string) {
+  if (blockDemoAction()) return
+
   if (!ensureBindingResolved(devices.microwaves[id].bindingResolved, '微波仪' + id, devices.microwaves[id].bindingLabel)) return
   devices.microwaves[id].connectionError = null
   devices.microwaves[id].configuredProgramKey = ''
@@ -1085,6 +1122,8 @@ async function connectMicrowave(id: string) {
 }
 
 async function disconnectMicrowave(id: string) {
+  if (blockDemoAction()) return
+
   confirmations.cancel()
   devices.microwaves[id].configuredProgramKey = ''
   devices.microwaves[id].loading = true
@@ -1106,6 +1145,8 @@ async function disconnectMicrowave(id: string) {
 }
 
 async function readMicrowaveData(id: string) {
+  if (blockDemoAction()) return
+
   if (!ensureConnected(devices.microwaves[id].connected, '微波仪 ' + id, microwaveConnectionPort(id))) return
   devices.microwaves[id].refreshing = true
   try {
@@ -1126,6 +1167,8 @@ async function readMicrowaveData(id: string) {
 }
 
 async function configureMicrowave(id: string) {
+  if (blockDemoAction()) return
+
   const microwave = devices.microwaves[id]
   if (microwave.configuring || microwave.starting) return
   if (!validateMicrowaveProgram(microwave)) return
@@ -1147,6 +1190,8 @@ async function configureMicrowave(id: string) {
 }
 
 async function startMicrowave(id: string) {
+  if (blockDemoAction()) return
+
   const microwave = devices.microwaves[id]
   if (!ensureConnected(microwave.connected, '微波仪 ' + id, microwaveConnectionPort(id))) return
   if (microwave.configuring || microwave.starting) return
@@ -1210,6 +1255,8 @@ async function startMicrowave(id: string) {
 }
 
 async function stopMicrowave(id: string) {
+  if (blockDemoAction()) return
+
   confirmations.cancel()
   if (!ensureConnected(devices.microwaves[id].connected, '微波仪 ' + id, microwaveConnectionPort(id))) return
   const port = microwaveConnectionPort(id)
@@ -1248,6 +1295,8 @@ async function stopMicrowave(id: string) {
 }
 
 async function recoverMicrowaveProgram(id: string) {
+  if (blockDemoAction()) return
+
   try {
     if (!await confirmations.confirm(`recover-microwave:${id}`, () => ElMessageBox.confirm('请现场确认微波设备已经停止且功率、电流归零。解除锁定不会恢复或重放程序。', '人工恢复确认', { type: 'warning', confirmButtonText: '设备已停止，解除锁定' }))) return
     await devicesApi.acknowledgeMicrowaveProgram(id)
@@ -1259,6 +1308,7 @@ async function recoverMicrowaveProgram(id: string) {
 }
 
 async function emergencyStop() {
+  if (demo) return
   cancelConfirmations()
   connectionBatch.cancel()
   cancelPumpStarts()
@@ -1320,8 +1370,6 @@ function calcFlowRate(ch: ChannelConfig): number {
 .control-panel { container-type: inline-size; }
 .device-detail :deep(.el-input__inner) { font-variant-numeric: tabular-nums; color: #294763; }
 .device-detail :deep(.unit-label),.device-detail :deep(.metric-label) { color: #526b83; }
-@container (min-width: 1250px) { .device-detail > section[aria-label="加热器设备"], .device-detail :deep(section[aria-label="注射泵设备"]) { grid-template-columns: repeat(2,minmax(0,1fr)); } }
-
 .control-panel { padding: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .connection-bar { padding: 8px 12px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
 .connection-bar-heading, .connection-bar-heading > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -1337,21 +1385,10 @@ function calcFlowRate(ch: ChannelConfig): number {
 .connection-details { margin-top: 8px; font-size: 12px; }
 .connection-details summary { cursor: pointer; }
 .connection-results { max-height: 96px; overflow-y: auto; overscroll-behavior: contain; }
-.device-list-hint { padding: 24px 12px; color: #909399; text-align: center; }
-.device-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; overflow: hidden; }
-.device-selector { overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 0 0; border-right: 1px solid var(--el-border-color-light); min-width: 0; min-height: 0; }
-.selector-heading { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px 14px; font-size: 14px; font-weight: 600; }
-.selector-heading span { color: var(--el-text-color-secondary); font-size: 12px; }
-.device-choice { display: block; width: 100%; margin-bottom: 6px; padding: 12px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--el-text-color-regular); text-align: left; cursor: pointer; font: inherit; }
-.device-choice:hover { background: var(--el-fill-color-light); }
-.device-choice.selected { background: var(--el-color-primary-light-9); border-color: var(--el-color-primary-light-7); }
-.device-choice:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-.choice-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; }
-.choice-heading strong { overflow-wrap: anywhere; }
-.connection-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--el-text-color-placeholder); }
-.connection-dot.online { background: var(--el-color-success); }
-.choice-meta { display: block; margin-top: 5px; color: var(--el-text-color-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.device-detail { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-right: 6px; scrollbar-gutter: stable; }
+.device-list-hint { padding: 24px 12px; color: #60788f; text-align: center; }
+.device-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; overflow: hidden; }
+.device-detail { min-width: 0; min-height: 0; border: 0; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.offline-demo .device-detail :deep(.el-button) { opacity: .55; cursor: not-allowed; box-shadow: none; }
 .device-detail > section, .device-detail :deep(section[aria-label="注射泵设备"]), .device-detail :deep(section[aria-label="接样转盘设备"]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .device-detail :deep(.device-card), .device-detail :deep(.syringe-panel), .device-detail :deep(.turntable-panel) { margin-bottom: 0; width: 100%; box-sizing: border-box; }
 .device-detail :deep(.el-card__header) { min-height: 88px; box-sizing: border-box; display: flex; align-items: center; }
@@ -1367,12 +1404,11 @@ function calcFlowRate(ch: ChannelConfig): number {
   .device-detail :deep(.card-header > .device-connection) { grid-column: 1; grid-row: 3; }
   .device-detail :deep(.panel-heading) { flex-wrap: wrap; }
 }
-@media (max-width: 900px) {
-  .device-list-hint { padding: 24px 12px; color: #909399; text-align: center; }
-.device-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
-  .device-selector { display: flex; overflow-x: auto; overflow-y: hidden; gap: 6px; padding: 0 0 8px; border-right: 0; border-bottom: 1px solid var(--el-border-color-light); }
-  .selector-heading { display: none; }
-  .device-choice { width: auto; flex-shrink: 0; margin: 0; padding: 8px 12px; }
-  .choice-meta { display: none; }
+@container (min-width: 1030px) {
+  .device-detail > section[aria-label="加热器设备"], .device-detail :deep(section[aria-label="注射泵设备"]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-height: 620px) {
+  .device-workspace { overflow: visible; }
+  .device-detail { overflow: visible; }
 }
 </style>

@@ -23,6 +23,7 @@ function control(api: any, globals: any = {}) {
     '../utils/microwaveProgram': program, '../utils/pumpCalculations': calculations,
     '../composables/connectionBatch': connection,
     '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), fresh: vue.ref(true) }) },
+    '../composables/demoDevices': { isOfflineDemo: false, createDemoRegistry: () => ({}) },
     'element-plus': { ElMessage: Object.assign(() => ({ close() {} }), { error() {}, info() {}, success() {} }),
       ElMessageBox: { confirm: () => { const prompt = deferred(); prompts.push(prompt); return prompt.promise } } },
   }, { crypto: webcrypto, ...globals })

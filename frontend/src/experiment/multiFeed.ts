@@ -24,6 +24,7 @@ export function conditionLabel(lanes: Record<string, GroupLane>) {
 }
 
 export const multiDraftKey = 'heat.multi-feed-draft.v1'
+export const legacyGuidedDraftKey = 'heat.guided-draft.v1'
 export const guidedMultiDraftKey = 'heat.guided-multi-draft.v1'
 export function makeAxis(label: string, unit: string) {
   return {label, unit, mode:'fixed' as Axis['mode'], start:'', end:'', interval:'', list:''}

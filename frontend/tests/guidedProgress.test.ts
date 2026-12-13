@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {activeStage,stageState,staleStatus,batchRunIds,batchExport,formatTemperature,temperatureReadingStatus,batchCompletionConfirmed,collectionStatusLabel,turntableBottleLabel,batchElapsedLabel} from '../src/experiment/guidedProgress'
+import {batchArtwork,activeStage,stageState,staleStatus,batchRunIds,batchExport,formatTemperature,temperatureReadingStatus,batchCompletionConfirmed,collectionStatusLabel,turntableBottleLabel,batchElapsedLabel} from '../src/experiment/guidedProgress'
 
 test('stages reset per group while preparation remains completed; terminal is never running',()=>{
  const batch:any={state:'running',phase:'experiments',priming:{status:'completed'},current_group:2,progress:{step_id:'heat_both_stable'}}
@@ -102,4 +102,17 @@ test('initial precursor reach accepts overshoot while formal stability and cooli
  assert.equal(temperatureReadingStatus({...reading,tolerance:3,value:47},'heater_pair_stable'),'已达标')
  assert.equal(temperatureReadingStatus({...reading,target:45,value:44.9},'microwave_temperature_below'),'已达标')
  assert.equal(temperatureReadingStatus({...reading,target:45,value:45.1},'microwave_temperature_below'),'等待达标')
+})
+
+test('Bloom only celebrates fresh confirmed completion',()=>{
+ const done={state:'completed',phase:'experiments',finalization:{status:'completed'}}
+ assert.equal(batchArtwork(done,false),'complete')
+ assert.equal(batchArtwork(done,true),'offline')
+ for(const flag of ['cleanup_pending','cleanup_required','cleanup_in_progress','recovery_required','stop_requested','pause_pending','error'])
+  assert.equal(batchArtwork({...done,[flag]:true},false),'neutral')
+ for(const state of ['failed','stopped','interrupted','paused'])assert.equal(batchArtwork({...done,state},false),'neutral')
+ assert.equal(batchArtwork({...done,phase:'priming'},false),'neutral')
+ assert.equal(batchArtwork({...done,finalization:{status:'failed'}},false),'neutral')
+ assert.equal(batchArtwork({state:'running'},false,'heater_pair_reached'),'warming')
+ assert.equal(batchArtwork({state:'running'},false,'microwave_temperature_below'),'running')
 })

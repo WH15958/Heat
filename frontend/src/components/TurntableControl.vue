@@ -56,7 +56,7 @@ import { ElMessage } from 'element-plus'
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import turntableArtwork from '../assets/theme/turntable.svg'
 import { turntableApi, turntableResult, turntableWorkState, type TurntableState, type TurntableCommand, type TurntableDirection } from '../api/turntables'
-const props = defineProps<{ state: TurntableState }>()
+const props = defineProps<{ state: TurntableState; demo?: boolean }>()
 const emit = defineEmits<{ update: [state: TurntableState] }>()
 const pending = ref(0), stopping = ref(0), speed = ref(400), duration = ref(10), steps = ref(100), position = ref(0)
 const homeDirection = ref<TurntableDirection>('negative')
@@ -80,10 +80,12 @@ async function nextBottle() {
   await send({ action: 'next_bottle', expected_position: props.state.position, expected_bottle_token: props.state.bottle_token })
 }
 async function refresh() {
+  if (props.demo) return
   try { emit('update', (await turntableApi.read(props.state.device_id)).data) }
   catch (e) { emit('update', { ...props.state, read_ok: false }); error(e) }
 }
 async function send(body: TurntableCommand) {
+  if (props.demo) return
   if (!props.state.connected) return
   if (body.action === 'home_bottle') { if (!canHomeBottle.value) return }
   else if (body.action === 'next_bottle') {
@@ -106,6 +108,7 @@ async function send(body: TurntableCommand) {
   finally { pending.value--; if (body.action === 'stop') stopping.value-- }
 }
 async function connect() {
+  if (props.demo) return
   pending.value++
   try {
     const response = (await turntableApi.connect(props.state.device_id)).data
@@ -115,6 +118,7 @@ async function connect() {
   } catch (e) { error(e); await refresh() } finally { pending.value-- }
 }
 async function disconnect() {
+  if (props.demo) return
   pending.value++
   try {
     emit('update', (await turntableApi.disconnect(props.state.device_id)).data)

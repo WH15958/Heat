@@ -44,7 +44,7 @@ test('reuse preserves selected lanes and exact seconds without copying old execu
 test('entry routes four-feed reuse to the four-feed draft and blocks reuse during recovery',async()=>{
   const storage=new Map<string,string>(),routes:any[]=[]
   let current:any={state:'idle'}
-  const p=view('views/TestAutomationEntryPage.vue',{
+  const p=view('views/GuidedEntryPage.vue',{
     '../experiment/multiFeed':multiFeed,'../experiment/testAutomation':testAutomation,
     '../experiment/guidedHistory':history,'../experiment/guidedProgress':progress,
     'vue-router':{useRoute:()=>({query:{view:'history'}}),useRouter:()=>({push:(r:any)=>routes.push(r)})},
@@ -53,7 +53,7 @@ test('entry routes four-feed reuse to the four-feed draft and blocks reuse durin
   try {
     p.state.detail.value={batch_id:'saved',experiment_name:'四路历史',request:request()}
     await p.state.reuseConditions()
-    assert.equal(routes[0],'/experiment/test/multi')
+    assert.equal(routes[0],'/experiment/batch/multi')
     const draft=JSON.parse(storage.get(multiFeed.multiDraftKey)!)
     assert.deepEqual(draft.lanes.filter((l:any)=>l.selected).map((l:any)=>l.key),['A','D'])
     assert.deepEqual(plain(p.state.commonFields.value.slice(0,2).map((f:any)=>p.state.commonValue(f.key))),[100,200])

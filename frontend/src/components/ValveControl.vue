@@ -42,7 +42,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { devicesApi, type ValveState } from '../api/devices'
 import { usePendingConfirmation } from '../composables/pendingConfirmation'
 
-const props = defineProps<{ valveId: string; state: ValveState }>()
+const props = defineProps<{ valveId: string; state: ValveState; demo?: boolean }>()
 const emit = defineEmits<{ update: [id: string, state: ValveState] }>()
 const busy = ref(false)
 const error = ref('')
@@ -52,6 +52,7 @@ const position = computed(() => !props.state.read_ok || props.state.relay_energi
   ? '未知（请刷新）' : props.state.relay_energized ? '吸合 · NC（通电）' : '关闭 · NO（断电）')
 
 async function operate(action: 'connect' | 'disconnect' | 'status' | 'switch', energized?: boolean) {
+  if (props.demo) return
   if (action === 'disconnect') confirmations.cancel()
   if (busy.value) return
   busy.value = true
@@ -77,6 +78,7 @@ async function operate(action: 'connect' | 'disconnect' | 'status' | 'switch', e
 }
 
 async function switchPosition(energized: boolean) {
+  if (props.demo) return
   if (busy.value) return
   busy.value = true
   try {

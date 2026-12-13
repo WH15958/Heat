@@ -1,5 +1,7 @@
 # PROJECT_CONTEXT.md
 
+2026-12-13 引导式实验统一入口。`/experiment/batch` 汇总两类批次的当前状态和历史。新建实验使用 `/experiment/batch/multi`，支持全部升温前进料或分组延迟进料。旧 `/experiment/test` 系列链接保留跳转，旧草稿按来源分别保存，已有批次继续使用原控制和恢复流程。下文独立入口描述为合并前记录。前端验证使用模拟接口，未操作真实设备。
+
 2026-12-10 加热器3/4接入：用户确认新增加热器与原设备同型号，COM21为加热器4，实物检测已完成。heater3=COM20/location 1-3.3，heater4=COM21/location 1-3.4；两者VID:PID均为1A86:7523，地址1、9600/8N1、位置指纹唯一匹配且禁止端口回退。只读诊断型号特征码均5167、小数位1，分别PV14.8/18.6℃、SV70℃、输出0；未写温度或启动加热。A/B/C/D现均登记同号加热器和注射泵，C端heater3+syringe_pump3(COM9/地址2)，D端heater4+syringe_pump4(COM8/地址3)。用户的实物检测确认已记录，不外推为本轮执行过全流程自动化或定量水测。新配置已由正常重启加载，heater3/4经系统API连接并读回STOP、输出0、无报警（PV17.8/19.3℃）；52项串口绑定及四路定向测试通过，全13台绑定唯一无冲突。退出时移动平台停止回读未确认，保留该诊断，重启后平台未重新连接或操作；本次只连接新增加热器，不进行自动化。下文两台加热器及heater3/4待绑定等为接入前记录。
 
 2026-12-10 设备重编号及USB迁移完成：用户现场确认泵1=COM13/地址1/SN A9BSB2A7N11，泵2=COM12/地址0/SN ASDNB2A7N12，泵3=COM9/地址2/SN CPBYC2AB904，泵4=COM8/地址3/SN EKDOB2AAB07。加热器1/2交换原实物标签后，依据只读温度及用户两台面板交叉确认，heater1=COM18/地址1/location 1-3.2，heater2=COM16/地址1/location 1-3.1；均使用VID:PID 1A86:7523。转盘turntable1仍为COM17/location 1-3.2.1；用户确认移动平台换插口后，collection_platform1由COM10迁至COM19/location 1-3.2.3，双轴同为VID:PID 1A86:7523。所有上述绑定唯一匹配并禁止固定端口回退。
@@ -156,12 +158,14 @@
   - `/experiment`
   - `/experiment/editor`（图形编排 / YAML 编辑）
   - `/experiment/batch`（中文引导式固定装置条件组合与完整后端批次执行）
+  - `/experiment/batch/multi`（新建实验和分组进料进度）
+  - `/experiment/batch/timing`（四路时序模拟）
   - `/experiment/batch/template`（已有模板参数设计与单组另存）
   - `/campaigns`
   - `/history`
 - 设备接口前缀：`/api`
 - 实验接口前缀：`/api/experiments`
-- 引导式批次接口前缀：`/api/guided`
+- 引导式批次接口前缀：`/api/guided` 与 `/api/test-automation`
 - Campaign 接口前缀：`/api/campaigns`
 - WebSocket：`/ws`
 

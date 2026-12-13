@@ -1,3 +1,4 @@
+import * as progress from '../src/experiment/guidedProgress'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { view, deferred, plain, vue } from './helpers/sfc'
@@ -38,6 +39,7 @@ function page(query:Record<string,string>={}) {
   let timerId=0
   let get=(params:any):Promise<any>=>Promise.resolve({data:{motion_seconds:30,margin_seconds:params.margin,latest_seconds:params.hold*60-30-params.margin}})
   const p=view('views/MultiFeedPage.vue',{
+    '../experiment/guidedProgress':progress,
     '../experiment/multiFeed':multiFeed,'../experiment/batch':batch,'../experiment/testAutomation':testAutomation,
     'vue-router':{useRoute:()=>({query}),useRouter:()=>({push(){},replace(){}})},
     axios:{get:async(url:string,{params,signal}:any)=>{calls.push({url,params,signal});return get(params)},post:async(...args:any[])=>{posts.push(args);return {data:{total_groups:1}}}},

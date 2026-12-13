@@ -1,20 +1,22 @@
 <template>
-  <div class="guided">
+  <div class="guided" :data-bloom="artwork">
     <header><h2>{{ runId ? '实验进度' : '新建实验' }}</h2><el-button @click="router.push(entryPath)">返回实验入口</el-button></header>
-    <nav v-if="!runId" aria-label="实验步骤"><button v-for="(title,i) in stages" :key="title" :class="{active:stage===i}" :aria-current="stage===i?'step':undefined" :disabled="i>stage || busy" @click="go(i)"><b>{{ i+1 }}</b>{{ title }}</button></nav>
+    <nav v-if="!runId" aria-label="实验步骤"><button v-for="(title,i) in stages" :key="title" :class="{active:stage===i, visited:i<stage}" :aria-current="stage===i?'step':undefined" :disabled="i>stage || busy" @click="go(i)"><b>{{ i+1 }}</b><svg class="step-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="i<stage?'M5 12l4 4L19 6':setupIcons[i]" /></svg>{{ title }}</button></nav>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section v-if="runId">
       <h3>{{ batch?.experiment_name || '批次进度' }}</h3>
       <small class="batch-id">批次编号 {{ runId }}</small>
-      <div class="run-status" role="status">
-        <strong>{{ stateLabel }}</strong>
-        <span v-if="batch">{{ phases[batch.phase] || batch.phase }} · {{ batch.current_group ? `第 ${batch.current_group} / ${batch.total_groups} 组` : `共 ${batch.total_groups} 组` }}</span>
-        <span v-if="batch?.progress?.step_label">{{ batch.progress.step_label }}</span>
+      <p v-if="batch && statusExpired" class="error" role="status">当前状态未知，以下为上次批次快照。</p>
+      <div class="batch-facts" role="status" :class="{expired:statusExpired}">
+        <div><small>批次状态</small><strong>{{ stateLabel }}</strong></div>
+        <div><small>当前组 / 总组数</small><strong>{{ batch?.current_group ?? '—' }} / {{ batch?.total_groups ?? '—' }}</strong></div>
+        <div><small>整批累计用时</small><strong>{{ batch ? batchElapsedLabel(batch) : '—' }}</strong></div>
+        <div><small>{{ phases[batch?.phase] || batch?.phase || '记录动作' }}</small><strong>{{ batch?.progress?.step_label || '—' }}</strong></div>
       </div>
       <p v-if="readError" class="error" role="alert">{{ readError }}</p>
       <p v-if="stopError" class="error" role="alert">{{ stopError }}</p>
       <p v-if="batch?.cleanup_in_progress" role="status">正在清理设备，等待停止确认。</p>
-      <p v-else-if="batch?.cleanup_required" class="error">设备清理尚未确认，请核对现场状态。</p>
+      <p v-else-if="batch?.cleanup_required || batch?.cleanup_pending" class="error">设备清理尚未确认，请核对现场状态。</p>
       <p v-if="batch?.persistence_status==='error'" class="error">批次记录保存失败，请检查存储并保留恢复记录。</p>
       <p v-if="batch?.recovery_required" class="error">批次已锁定。请先现场确认所有设备停止，检查液路和残液后再解除锁定。</p>
       <p v-if="batch?.pause_pending" role="status">已请求暂停，将在当前反应或接样运动完成后暂停；如需中止，请使用「停止批次」。</p>
@@ -27,6 +29,10 @@
         <el-button v-if="batch?.recovery_required" :disabled="busy || !!readError" @click="control('acknowledge-interrupted')">现场确认停止后解除锁定</el-button>
         <router-link :to="{path:entryPath,query:{view:'history',batch_id:runId}}">查看批次记录</router-link>
       </div>
+      <template v-if="!statusExpired && batch?.state==='running' && !batch?.stop_requested && !batch?.cleanup_pending && !batch?.recovery_required">
+        <p v-for="reading in batch.progress?.activity?.readings || []" :key="reading.device_id">{{ reading.device_id }}　{{ reading.read_ok ? formatTemperature(reading.value) : '温度未知' }}</p>
+        <p v-if="batch.progress?.activity?.hold_mode==='timed' && batch.progress.activity.remaining_seconds!=null">定时保温剩余 {{ seconds(batch.progress.activity.remaining_seconds) }} · 以设备完成确认为准</p>
+      </template>
       <div v-for="group in batch?.groups" :key="group.index">
         <h4>第 {{ group.index }} 组 · {{ states[group.state] || group.state }}</h4>
         <p>{{ conditionLabel(group.lane_conditions || {}) }}</p>
@@ -39,16 +45,16 @@
         <template v-if="stage===0">
           <label>实验名称<input v-model.trim="name" required maxlength="80" placeholder="请输入实验名称"></label>
           <h4>本批参与的进料端</h4>
-          <div class="selector"><label v-for="lane in lanes" :key="lane.key"><input v-model="lane.selected" type="checkbox"> {{ lane.key }} 路</label></div>
+          <div class="selector"><label v-for="lane in lanes" :key="lane.key" :data-lane="lane.key"><input v-model="lane.selected" type="checkbox"> {{ lane.key }} 路</label></div>
           <p>只对勾选的端加热、预充和进料。</p>
         </template>
         <template v-if="stage===1 && !standardGuided">
-          <div class="grid"><label v-for="lane in active" :key="lane.key">{{ lane.key }} 路进料阶段<select v-model="lane.phase"><option value="initial">升温前初始进料</option><option value="hold">保温内延迟进料</option></select></label></div>
+          <div class="grid"><label v-for="lane in active" :key="lane.key" :data-lane="lane.key">{{ lane.key }} 路进料阶段<select v-model="lane.phase"><option value="initial">升温前初始进料</option><option value="hold">保温内延迟进料</option></select></label></div>
           <p>延迟端从正式保温开始计时，可同时进料。</p>
         </template>
         <p v-if="stage===1 && standardGuided">所有参与端并行进料，各端确认完成后再启动微波升温。</p>
         <label v-if="stage===2">微波模式<select v-model="mode"><option value="constant_rate">恒速率</option><option value="auto_power">自动功率</option><option value="manual_power">手动功率</option></select></label>
-        <div v-for="axis in stageAxes" :key="axis.label" class="axis">
+        <div v-for="axis in stageAxes" :key="axis.label" class="axis" :data-lane="axis.label.match(/^([A-D]) 路/)?.[1]">
           <div class="axis-heading"><strong>{{ axis.label }}（{{ axis.unit }}）</strong></div>
           <div class="axis-controls">
             <label>设置方式<select v-model="axis.mode"><option value="fixed">固定值</option><option value="range">范围与间隔</option><option value="list">指定数值</option></select></label>
@@ -57,12 +63,12 @@
             <label v-if="axis.mode==='list'">逗号分隔<input v-model="axis.list" required :placeholder="axis.unit==='分钟' && stage===1?'如 5, 10, 15:30':'如 1, 2, 3'"></label>
           </div>
         </div>
-        <div v-if="stage===1" class="grid settings"><label v-for="lane in active" :key="lane.key">{{ lane.key }} 路进料速度（Hz）<input v-model.number="lane.speed" required type="number" min="5" max="5000"></label></div>
+        <div v-if="stage===1" class="grid settings"><label v-for="lane in active" :key="lane.key" :data-lane="lane.key">{{ lane.key }} 路进料速度（Hz）<input v-model.number="lane.speed" required type="number" min="5" max="5000"></label></div>
         <p v-if="stage===3">反应液降至 100℃ 及以下后收集，每组使用独立产物瓶。</p>
         <p v-if="stage===4">通道三进清洗液，通道四排液。清洗后等待滴液，再换瓶。</p>
         <template v-if="stage===5">
           <p>每批初始化和预充一次，按第一组目标温度加热。</p>
-          <div v-for="lane in active" :key="lane.key" class="axis"><h4>{{ lane.key }} 路预充</h4><div class="grid">
+          <div v-for="lane in active" :key="lane.key" :data-lane="lane.key" class="axis"><h4>{{ lane.key }} 路预充</h4><div class="grid">
             <label>初始化方向<select v-model="lane.direction" required><option value="">请选择</option><option value="Z">Z：左吸右排</option><option value="Y">Y：右吸左排</option></select></label>
             <label>初始化代码<select v-model.number="lane.code" required><option value="">请选择</option><option v-for="code in codes" :key="code">{{ code }}</option></select></label>
             <label>单次预充量（mL）<input v-model.number="lane.prime" required type="number" step="any"></label>
@@ -75,7 +81,7 @@
           <label v-if="stage===4">清洗进液方向<select v-model="direction.clean_direction"><option>CW</option><option>CCW</option></select></label>
         </div>
         <div v-if="[1,2,6].includes(stage) && delayed.length" class="notice" role="status">
-          <p v-for="lane in delayed" :key="lane.key">
+          <p v-for="lane in delayed" :key="lane.key" :data-lane="lane.key">
             <strong>{{ lane.key }} 路：</strong>
             <template v-if="feedWindows[lane.key]?.window">最晚在保温第 {{ feedClock(feedWindows[lane.key]!.window!.latest_seconds) }} 开始进料。</template>
             <template v-else>{{ feedWindows[lane.key]?.pending ? '正在计算最晚进料时刻…' : feedWindows[lane.key]?.error || '填写剂量、速度、余量和保温时长后，自动限制最晚时刻。' }}</template>
@@ -97,11 +103,11 @@
         <el-button type="primary" :disabled="busy || !confirmed" @click="start">启动真实批次</el-button>
       </section>
       </section></main>
-      <aside><h3>本批实验</h3><p>参与端　{{ active.map(l=>l.key).join('、') || '待选择' }}</p>
+      <aside><h3>本批实验</h3><p class="next-stage">第 {{ stage+1 }} / {{ stages.length }} 步 · {{ stages[stage+1] ? '下一步：'+stages[stage+1] : '最终确认' }}</p><p>参与端　{{ active.map(l=>l.key).join('、') || '待选择' }}</p>
         <p v-if="stage>0">初始进料　{{ active.filter(l=>l.phase==='initial').map(l=>l.key).join('、') || '待选择' }}</p>
         <p v-if="stage>0 && !standardGuided">延迟进料　{{ active.filter(l=>l.phase==='hold').map(l=>l.key).join('、') || '无' }}</p>
         <div class="estimate"><small>预计实验组数</small><div class="count">{{ groupCount ?? '—' }}<small> 组</small></div></div>
-        <router-link v-if="stage===1 && !standardGuided" to="/experiment/test/timing?example=overlap" target="_blank">查看重叠进料示例 ↗</router-link>
+        <router-link v-if="stage===1 && !standardGuided" to="/experiment/batch/timing?example=overlap" target="_blank">查看重叠进料示例 ↗</router-link>
       </aside>
       <footer><el-button v-if="stage>0" :disabled="busy" @click="go(stage-1)">上一步</el-button>
         <el-button native-type="submit" type="primary" :loading="busy">{{ stage===6?'生成并校验批次':'下一步' }}</el-button>
@@ -116,15 +122,17 @@ import axios from 'axios'
 import { feedClock } from '../experiment/testAutomation'
 import { ElMessageBox } from 'element-plus'
 import { usePendingConfirmation } from '../composables/pendingConfirmation'
-import { makeAxis, axisValues, multiDraftKey, guidedMultiDraftKey, legacyGuidedMultiDraft, conditionLabel, limitFeedAxis, type FeedAxis } from '../experiment/multiFeed'
+import { setupIcons, batchArtwork, batchCompletionConfirmed, staleStatus, batchElapsedLabel, formatTemperature } from '../experiment/guidedProgress'
+import { makeAxis, axisValues, multiDraftKey, guidedMultiDraftKey, legacyGuidedDraftKey, legacyGuidedMultiDraft, conditionLabel, limitFeedAxis, type FeedAxis } from '../experiment/multiFeed'
 import { microwaveHoldSeconds } from '../experiment/batch'
 
 const props=defineProps<{standardGuided?:boolean}>()
 const standardGuided=props.standardGuided===true
-const entryPath=standardGuided?'/experiment/batch':'/experiment/test'
+const entryPath='/experiment/batch'
 const apiPrefix=standardGuided?'/api/guided':'/api/test-automation'
-const draftKey=standardGuided?guidedMultiDraftKey:multiDraftKey
 const route=useRoute(), router=useRouter()
+// A converted A/B draft must never overwrite a coexisting four-lane draft.
+const draftKey=!standardGuided ? multiDraftKey : route.query.draft==='ab' ? legacyGuidedDraftKey : guidedMultiDraftKey
 const runId=computed(()=>typeof route.query.batch_id==='string'?route.query.batch_id:'')
 const stages=['前驱体加热','前驱体进料','微波反应','产物收集','清洗与排液','预充与排气','批次确认']
 const stage=ref(0)
@@ -164,7 +172,24 @@ const phases:Record<string,string>={preparing:'批次准备',priming:'预充',re
 const readError=ref(''), stopError=ref('')
 const confirmations=usePendingConfirmation()
 let readSequence=0, controlSequence=0
-const stateLabel=computed(()=>readError.value?'状态未知':states[batch.value?.state] || '读取中')
+const artReceived=ref(0), artNow=ref(0)
+const statusExpired=computed(()=>batch.value?.batch_id!==runId.value || staleStatus(artReceived.value,artNow.value,readError.value))
+const artwork=computed(()=>{
+  if(!runId.value)return 'setup'
+  if(batch.value?.batch_id!==runId.value)return 'neutral'
+  if(statusExpired.value)return 'offline'
+  if(error.value || stopError.value)return 'neutral'
+  return batchArtwork(batch.value,statusExpired.value,batch.value.progress?.activity?.wait_type)
+})
+const stateLabel=computed(()=>{
+  if(readError.value)return '状态未知'
+  if(!batch.value)return '读取中'
+  if(statusExpired.value)return '状态未知'
+  if(batch.value.recovery_required)return '等待现场恢复'
+  if(batch.value.cleanup_pending||batch.value.cleanup_in_progress||batch.value.cleanup_required)return '清理未确认'
+  if(batch.value.state==='completed' && !batchCompletionConfirmed(batch.value))return '收尾未确认'
+  return states[batch.value.state] || '状态未知'
+})
 type FeedWindow = {motion_seconds:number,margin_seconds:number,latest_seconds:number}
 const feedWindows=ref<Record<string,{window:FeedWindow|null,pending:boolean,error:string,notice:string}>>({})
 const windowInputs=computed(()=>runId.value?[]:delayed.value.map(lane=>{
@@ -286,7 +311,7 @@ async function start(){
     batch.value=data
     await router.replace({path:route.path,query:{...(standardGuided?{resume:'1'}:{}),batch_id:data.batch_id}})
     if(!confirmations.isActive() || (runId.value && runId.value!==data.batch_id))return
-    try{localStorage.removeItem(draftKey);if(standardGuided)localStorage.removeItem('heat.guided-draft.v1')}catch{error.value='批次已启动，本机草稿清理失败'}
+    try{localStorage.removeItem(draftKey)}catch{error.value='批次已启动，本机草稿清理失败'}
   }catch(e){if(e!=='cancel'&&e!=='close')report(e)}finally{busy.value=false}
 }
 async function refresh(force = false){
@@ -299,6 +324,7 @@ async function refresh(force = false){
     if(token!==readSequence || id!==runId.value)return
     if(data.batch_id!==id)throw Error('批次编号不一致')
     batch.value=data
+    artReceived.value=Date.now()
     readError.value=''
   }catch(e:any){
     if(token!==readSequence || id!==runId.value)return
@@ -336,6 +362,7 @@ watch(runId,()=>{
   revision++;readSequence++;controlSequence++;confirmations.cancel()
   confirmed.value=false;plan.value=null;busy.value=false
   if(batch.value?.batch_id!==runId.value)batch.value=null
+  artReceived.value=0
   readError.value='';stopError.value='';error.value=''
   void refresh(true)
 },{flush:'sync'})
@@ -349,9 +376,9 @@ function restoreDraft() {
   if(runId.value)return
   try {
     const raw=localStorage.getItem(draftKey)
-    const legacy=standardGuided && !raw?localStorage.getItem('heat.guided-draft.v1'):null
-    if(!raw && !legacy)return
-    const d=raw?JSON.parse(raw):legacyGuidedMultiDraft(JSON.parse(legacy!))
+    if(!raw)return
+    const saved=JSON.parse(raw)
+    const d=draftKey===legacyGuidedDraftKey && !saved.lanes ? legacyGuidedMultiDraft(saved) : saved
     if(!Array.isArray(d.lanes)||d.lanes.length!==4||!stages[d.stage])throw Error()
     lanes.forEach((lane,i)=>Object.assign(lane,d.lanes[i],{key:lane.key},standardGuided?{phase:'initial'}:{}))
     name.value=d.name;mode.value=d.mode;stage.value=d.stage
@@ -362,14 +389,13 @@ function restoreDraft() {
 restoreDraft()
 watch([name,stage,mode,lanes,target,hold,modeValues,values,direction],saveDraft,{deep:true})
 let timer:ReturnType<typeof setInterval>
-onMounted(()=>{void refresh();timer=setInterval(()=>{if(runId.value)void refresh()},2000)})
+onMounted(()=>{void refresh();timer=setInterval(()=>{if(runId.value){artNow.value=Date.now();void refresh()}},2000)})
 onUnmounted(()=>{revision++;readSequence++;controlSequence++;confirmed.value=false;clearInterval(timer)})
 </script>
 <style scoped src="../styles/guidedWizard.css"></style>
 <style scoped>
 .batch-id{overflow-wrap:anywhere;color:#536d82}
-.run-status{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;background:#edf7ff;border-radius:10px;padding:14px;margin:14px 0}
-.run-status strong{color:#185483;font-size:18px}.buttons :deep(.el-button + .el-button){margin-left:0}
+.buttons :deep(.el-button + .el-button){margin-left:0}
 .guided{max-width:1400px}.layout main{min-width:0}h4{margin:20px 0 10px}
 .selector,.buttons{display:flex;flex-wrap:wrap;gap:12px}.selector label,.check{display:flex;flex-direction:row;align-items:center;gap:8px}
 .selector label{padding:8px 16px;border:1px solid #ccddeb;border-radius:8px}.selector label:has(:checked){background:#edf7ff;border-color:#409eff}

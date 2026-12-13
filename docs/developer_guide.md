@@ -124,14 +124,26 @@ Vue 前端
 - `/control`
 - `/experiment`
 - `/experiment/editor`
-- `/experiment/batch`
+- `/experiment/batch`（引导式实验首页及历史）
+- `/experiment/batch/multi`（新建实验及分组进料进度）
+- `/experiment/batch/timing`（时序模拟）
 - `/experiment/batch/template`
 - `/campaigns`
 - `/history`
 
 ---
 
+### 前端离线演示
+
+`frontend/src/composables/demoDevices.ts` 集中维护开发环境的模拟设备登记表与实时帧。`previewMode.ts` 通过 Vite 的 `import.meta.env.DEV`、当前路径和 `?demo=1` 共同判定 `isOfflineDemo`。首页在独立的模拟历史中预填两分钟样本，再按秒更新。设备控制页使用同一份登记表，禁用控制交互并跳过真实控制参数的读写。两个页面通过 `DeviceStrip.vue` 显示分组。演示期间切换这两页保留查询参数，进入其他页面须确认并整页重新加载。演示分支不会建立 WebSocket，也不会访问设备 REST 接口。生产构建和没有该查询参数的页面继续使用真实设备数据路径。
+
 ### 前端主题维护
+
+Bloom 的外观设置在 `frontend/src/BloomSettings.vue`，浏览器本地键为 `heat.bloom.v1`。`BloomCompanion.vue` 使用本地精灵图 `xiaowen-whale.png` 和 `xiaowen-chibi.png`，通过 Vue Teleport 在侧栏和页眉间切换。只接收页面路径、造型与停靠偏好，不订阅设备数据或调用控制接口。系统减少动态效果时仅通过用户操作切换表情。
+
+`styles/bloom.css` 通过页面路径、仪表盘的 `data-monitor` 和引导页的 `data-bloom` 选择本地插画。`batchArtwork` 复用已有状态和完成判定，不发起设备请求。夜间配色仅用于导航，仪表和告警保持原配色。
+
+页面与季节插图使用本地 `bloom-*.webp`，由页面路径和外观偏好选择。异常、无数据及批次动作插画优先。四路温度曲线按 heater1–4 的稳定标识读取主题色，实测和设定系列保留原始缺样。四路引导页复用已有刷新和完成判定，区分刷新失败、清理待确认与恢复锁。
 
 全局导航位于 `frontend/src/App.vue`，页面切换时会卸载旧页面，以便清理轮询和 WebSocket，并在再次进入设备控制页时刷新设备状态。蓝白主题与响应式断点集中在 `frontend/src/styles/theme.css`。主题覆盖 Element Plus 展示样式，设备控制页通过 `device-columns` 组织两列独立内容；小于 1200px 使用单列，小于 768px 展开式导航。其他页面沿用原有业务布局。
 
@@ -791,7 +803,7 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 模式切换/编辑时，requestAxes在自身computed内捕获未填或非法条件并返回null，requestKey随之为空，阻止预览/启动。不能只在外层requestKey捕获异常：Vue刷新依赖可能先执行内层computed，异常会绕过外层catch导致整块表单消失。测试覆盖真实响应式刷新及浏览器三模式切换、空值、列表/范围编辑。
 
-### 测试自动化接口
+### 引导式实验分组进液接口
 
 同一 preview/start 接口接受多路请求。设 `feed_order=multi`，`lanes` 以参与端 A–D 为键，各端提供 temperatures、volumes_ml 两个条件列表、speed_hz、prime_volume_ml、available_ml、initialization，以及初始端的 null 或延迟端的整秒列表 hold_offsets_seconds。reaction_axes 依次为反应温度、保温分钟、按模式选用的升温分钟或功率。共用容量、预充、收集、清洗及启动确认字段沿用引导批次。每组记录 lane_conditions，延迟泵的计划、接受与完成时间写入 hold_feed。普通 YAML 执行器拒绝运行带 hold_feed 的组计划。
 
@@ -802,7 +814,7 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 后续仍可用串口绑定模式 unbound 注册待到货设备，解析结果始终为待绑定。已有独立桌面数据目录需在其中的 config/system_config.yaml 补入新增的设备条目，原现场指纹需保留。
 
 
-`POST /api/test-automation/timing-simulation` 供进化版的四路时序模拟页使用。请求中的 `lanes` 仅含本批参与端（A–D），每端填写 `capacity_ml`、`volume_ml` 和 `speed_hz`。`hold_offsets_seconds` 省略或为 null 表示初始端，非空整秒列表表示延迟端。另传 `hold_seconds` 和可选的 `margin_seconds`（默认 5 秒）。至少一路初始端，每个延迟端独立占用一条组合轴，按端名排序，最多 200 组。
+`POST /api/test-automation/timing-simulation` 供引导式实验的四路时序模拟页使用。请求中的 `lanes` 仅含本批参与端（A–D），每端填写 `capacity_ml`、`volume_ml` 和 `speed_hz`。`hold_offsets_seconds` 省略或为 null 表示初始端，非空整秒列表表示延迟端。另传 `hold_seconds` 和可选的 `margin_seconds`（默认 5 秒）。至少一路初始端，每个延迟端独立占用一条组合轴，按端名排序，最多 200 组。
 
 接口返回共用的初始阶段 `initial_events`、总保温时长以及各组的 `hold_starts` 和 `hold_events`。两阶段分别使用相对秒数。每条事件记录该秒开始、完成及处理后仍在运行的端。行程换算复用当前模式 0 的整步取整。整个请求只在内存推演进料，独立于设备注册、七步批次执行及历史持久化。
 
@@ -812,13 +824,15 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 `GET /api/test-automation/feed-window` 接收 `lane`（A/B/C/D）、`volume`（mL）、`speed`（Hz）、`hold`（分钟）和 `margin`（秒）及可选的 `timeout`（秒，默认 120，与批次 syringe_timeout 一致），仅计算可选窗口。按初始化后模式 0 的全行程步数、该端配置容量及驱动的取整方式换算行程。四路页面对各延迟端使用最大剂量和最短保温时长请求窗口，输入提交或依赖变化取得新窗口后自动限制固定值、范围与列表，并合并重复时刻；取消过期查询，等待计算或查询失败时阻止预览。预览与启动仍按每组参数复核，`feed_margin_seconds` 默认为 5；旧双路计划元数据 `hold_feed_window` 保存估算与上限。
 
-测试自动化前端使用“引导式（进化版）”独立入口与七步页面，沿用引导式布局及公共条件、进度、图表工具。`GET /api/test-automation/batches` 仅列出本模式历史，详情和导出使用已有按批次编号读取接口。草稿键为 `heat.test-automation-draft.v1`；历史复用只复制参数、不带确认或预充资格。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。
+`GuidedEntryPage` 统一承载 `/experiment/batch` 首页和 `?view=history` 历史。原 `/experiment/test`、`/experiment/test/multi`、`/experiment/test/timing` 的书签跳转到相应页面。旧双路时序草稿和恢复通过 `source=flex` 保留原表单。新建进入 `MultiFeedPage`，继续使用 `/api/test-automation` 预览和启动。旧批次按原请求类型进入对应的进度页。
+
+入口同时读取 `/api/guided` 与 `/api/test-automation` 下的 `current` 和 `batches`。两个来源的待处理批次分别展示，读取失败时保留可用结果并禁用填写。批次列表按 `batch_id` 去重并按创建时间倒序。详情、快照和导出仍按批次编号读取，复用前再次检查两边的当前状态。新的分组进料草稿使用 `heat.multi-feed-draft.v1`，旧双路时序草稿使用 `heat.test-automation-draft.v1`。替换草稿只写对应的键。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。
 
 
-### 原版引导式与搭建式四路补齐（2026-12-04）
+### 升温前进料兼容流程与搭建式四路支持
 
-`POST /api/guided/preview`、`/start`、`/prime` 同时接受旧 `GuidedRequest` 和 `GuidedMultiRequest`。后者以 `lanes`（A–D 的非空子集）提供每端 `temperatures`、`volumes_ml`、`speed_hz`、`prime_volume_ml`、`available_ml` 和 `initialization`，以 `reaction_axes` 提供微波温度、保温分钟及按模式可选的升温分钟/功率轴。普通引导不接受 `feed_order` 或 `hold_offsets_seconds`；所有参与端进料完成后升温。单路计划使用单泵 dispense，多路使用已有并行 dispense。共享 `GuidedLane`/`GuidedMultiRequest` 的设备映射及条件校验，进化版 `MultiFeedRequest` 继承并增加延迟轴。
+`POST /api/guided/preview`、`/start`、`/prime` 同时接受旧 `GuidedRequest` 和 `GuidedMultiRequest`。后者以 `lanes`（A–D 的非空子集）提供每端 `temperatures`、`volumes_ml`、`speed_hz`、`prime_volume_ml`、`available_ml` 和 `initialization`，以 `reaction_axes` 提供微波温度、保温分钟及按模式可选的升温分钟/功率轴。普通引导不接受 `feed_order` 或 `hold_offsets_seconds`；所有参与端进料完成后升温。单路计划使用单泵 dispense，多路使用已有并行 dispense。共享 `GuidedLane`/`GuidedMultiRequest` 的设备映射及条件校验，分组进料的 `MultiFeedRequest` 继承并增加延迟轴。
 
-`MultiFeedPage` 的 `standardGuided` 模式复用七步表单，使用 `/api/guided` 和 `heat.guided-multi-draft.v1`；进化版继续使用原 API 和草稿键。旧草稿转换保留空值、固定/范围/列表条件、微波模式、初始化及共用参数，不继承启动确认或预充资格；旧运行批次继续使用原控制页。普通与进化版历史仍按 `feed_order` 区分；`lanes` 决定条件行长度及图表目标温度位置。
+`MultiFeedPage` 的 `standardGuided` 模式沿用 `/api/guided`。升温前进料的四路草稿使用 `heat.guided-multi-draft.v1`，早期 A/B 草稿由 `draft=ab` 选择，转换后仍单独保存到 `heat.guided-draft.v1`。转换保留空值、固定/范围/列表条件、微波模式、初始化及共用参数，不继承启动确认或预充资格。历史条件按 `feed_order` 区分进料方式，`lanes` 决定条件行长度及图表目标温度位置。
 
 搭建式的收样前泵集合取自 DeviceManager 已注册、启用且绑定模式非 `unbound` 的注射泵。同一集合用于连接预检、执行器资源占用和每次收样动作前停泵读回，覆盖新增 C/D，失联不当作停稳。普通引导继续显式传入本批参与端编号。设备驱动、同步串口管理、运动重试和停止语义不变。
