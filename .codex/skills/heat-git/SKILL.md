@@ -1,125 +1,31 @@
 ---
 name: heat-git
-description: "Use for Heat repo /git workflow: inspect changes, choose right-sized validation, update only needed docs, commit relevant files, and wait for explicit confirmation before push."
+description: "Use for Heat /git, pre-commit validation, commits, pushes, merges and branch archival."
 ---
 
 # Heat Git Workflow
 
-Use this skill when the user says `/git`, asks to commit Heat repo changes, asks whether docs/tests are needed before commit, or asks to push after a commit.
+## Confirm scope
 
-## Core Rule
+- Follow [branch and authorization rules](../../../AGENTS.md#7-git-workflow). Explain and obtain approval for a new branch or worktree unless the request already covers it. Keep development off `master`.
+- `/git` ends at a local commit unless the user also authorizes further steps. A review or readiness question is read-only. A push request does not imply a merge. Keep deployment, restarts and device operations outside this workflow.
+- Check `git status --short --branch -- .`, `git diff --cached --stat` and relevant diffs. Recheck after interruptions. Preserve unrelated staged, unstaged and untracked work.
 
-`/git` means:
+## Validate and commit
 
-```text
-inspect changes -> validate as needed -> update docs as needed -> stage relevant files -> commit -> wait for user confirmation before push
-```
+1. Use the [documentation mapping](../../../AGENTS.md#5-documentation-mapping) and [validation matrix](../../../AGENTS.md#6-validation-matrix). See [commands](../../../docs/testing_and_merge_flow.md#101-按变更类型选择验证). For rules or docs alone check consistency, links and `git diff --check -- <paths>`.
+2. Review new files, generated declarations and line endings with scoped diffs and `git ls-files --eol -- <paths>`. Exclude runtime data, secrets and incidental changes.
+3. Stage only the intended paths or hunks. Review `git diff --cached --stat`, the staged diff and `git diff --cached --check`. If the index includes unrelated changes, isolate the intended commit without disturbing them. Stop if the boundary is unclear.
+4. Commit with a [concise message](../../../docs/testing_and_merge_flow.md#5-推荐-commit-message-风格). Verify the resulting SHA, changed paths and remaining worktree state.
 
-It does not mean auto-push, reset unrelated files, clean untracked files, or run every build for documentation-only changes.
+## Push and merge when authorized
 
-Before creating a new local branch or worktree, explain the reason and wait for the user's
-explicit approval. Treat an explicitly requested branch creation or user-supplied new branch
-name as approval. Do not infer branch-creation approval from a request to edit, commit, merge,
-or push.
+- Inspect `git remote` and live `git ls-remote` refs on `origin` and `github` when configured. Check the target branch and `master` against the intended history. Resolve unexpected divergence before publication. Do not force updates to published history.
+- Push the named branch to each configured project remote and verify each live SHA. On partial success, report both outcomes and retry only the failed remote. For HTTPS failures, follow [proxy diagnosis](../../../docs/testing_and_merge_flow.md#63-代理排查与临时重试). Verify the active core configuration, listener and protocol before a read-only probe. Use a per-command proxy only.
+- Before an authorized merge, apply the [merge checks](../../../docs/testing_and_merge_flow.md#7-合并前最终检查), record the full task tip and confirm a clean worktree. Prefer `git merge --ff-only <branch>` on the synchronized `master`. Reassess if a fast-forward fails. Verify ancestry and publish `master` only within the authorized scope.
 
-Never develop directly on `master`: do not edit source code, tests, documentation, rules, or
-skills there. `master` is only for merging validated branches and release or verification
-operations. An exception requires the user's explicit approval before editing.
+## Archive before cleanup
 
-## Fast Inspection
+Follow the [branch lifecycle](../../../docs/testing_and_merge_flow.md#9-分支管理规则). Verify `master` includes the entire task branch and matches every remote. Create an annotated tag at the recorded task tip. Never overwrite tags. Push only the authorized archive ref and verify its object and peeled commit on every remote. Keep branches on any failed prerequisite. Recheck each branch tip and use its exact lease for remote deletion, then `git branch -d` locally.
 
-Use narrow commands first because this Windows workspace can stall on broad PowerShell output.
-
-Prefer:
-
-```powershell
-git status --short -- <paths>
-git diff -- <paths>
-git diff --cached --check
-rg --files
-rg -n "<pattern>" <path>
-```
-
-For large output, use Node `spawnSync` or targeted file reads instead of wide PowerShell pipelines. Avoid unscoped recursive `Get-ChildItem`, large `Format-Table`, and huge diffs through PowerShell.
-
-Always identify and leave unrelated user changes unstaged.
-
-## Validation Decision Matrix
-
-Choose the narrowest validation that proves the changed behavior.
-
-| Change type | Checks |
-| --- | --- |
-| Docs, agent rules, or skills only | `git diff --check -- <paths>` and targeted content review |
-| Python backend | `python tests\test_metadata.py` plus relevant import checks |
-| Campaign / planner | Backend checks plus `python -c "import src.web.api.campaigns; import src.campaigns.store; import src.ml.planner"` |
-| Frontend source | `cd frontend; npm run build -- --mode production` |
-| YAML parser or experiment engine | Metadata tests plus targeted import or behavior checks |
-| Hardware-facing behavior | Software checks plus tell the user real-device/lab smoke testing is still required |
-
-Common backend import check:
-
-```powershell
-python -c "import src.web.app; import src.web.api.experiments; import src.web.api.ws"
-```
-
-If `pytest` is installed, use targeted pytest files. If it is not installed, say so and use an equivalent targeted Python validation when practical.
-
-For missing validation dependencies, follow AGENTS.md: if essential, recommend the minimal installation and wait for user confirmation. A fallback must be practically equivalent or cover only a non-essential dependency; do not report unexecuted checks as passed.
-
-## Documentation Decision Matrix
-
-Update only the docs that match the change.
-
-| Change type | Documents |
-| --- | --- |
-| New page, button, user operation, or visible behavior | `docs/user_guide.md` |
-| API path, request/response shape, backend architecture, or developer workflow | `docs/developer_guide.md` |
-| YAML action, wait type, metadata field, or experiment file format | `docs/experiment_yaml_spec.md` |
-| `sample_id`, `samples.csv`, campaign, trial, recommendation, or characterization flow | `docs/campaign_workflow.md`; also `docs/user_guide.md` if user-facing |
-| Validation, branch, commit, merge, push, or `/git` workflow | `docs/testing_and_merge_flow.md` |
-| Project positioning, major capability list, setup, or top-level usage | `README.md` |
-| Long-lived AI/project facts, hardware boundaries, or agent rules | `context/PROJECT_CONTEXT.md` and/or `AGENTS.md` |
-| Internal implementation only, no interface or behavior change | Usually no user docs; update `docs/developer_guide.md` only if architecture changed |
-
-For long Chinese docs that show mojibake in terminal, avoid wholesale rewrites. Prefer focused edits or a new focused doc.
-
-## Generated Files
-
-`frontend/auto-imports.d.ts` and `frontend/components.d.ts` are generated by frontend plugins. After builds, check content diff and EOL state before staging them. Commit them only when declarations changed meaningfully.
-
-## Commit and Push
-
-Before commit:
-
-1. Stage only relevant files.
-2. Run `git diff --cached --check`.
-3. Commit with a concise prefix such as `feat:`, `fix:`, `docs:`, `refactor:`, or `test:`.
-4. Summarize validation and any skipped checks.
-
-After commit:
-
-- Do not push unless the user explicitly confirms.
-- If the user confirms push, check remotes and push the current branch to `origin` and `github` when both are configured:
-
-```powershell
-git push origin <branch>
-git push github <branch>
-```
-
-When an authorized merge is being completed, archive the task branch's final tip with an annotated tag before deleting local or remote branch references. Verify that `master` contains the full branch history and that both `master` and the archive tag are synchronized to every configured remote. Keep branches if archival fails, never overwrite archive tags, and retry only the failed remote. See [the branch lifecycle](../../../docs/testing_and_merge_flow.md#9-分支管理规则) for naming and verification; this does not authorize an otherwise unrequested push.
-
-For Git HTTPS connection failures, discover the active Clash/Mihomo configuration from its running core process and verify the actual proxy listener. Do not hard-code a configuration directory or port, or persist a fixed proxy in local/global Git config. Retry only the failed remote with a per-command `git -c http.proxy=...`. Follow [the proxy diagnostic procedure](../../../docs/testing_and_merge_flow.md#63-代理排查与临时重试).
-
-## Git Loose Objects
-
-If Git reports many unreachable loose objects, explain that Git has accumulated temporary or unreachable objects from commits, amends, rebases, aborted operations, or object writes. It is usually not a code problem.
-
-Do not run cleanup as part of `/git` by default. Offer a separate maintenance step:
-
-```powershell
-git count-objects -v
-git gc
-```
-
-Use `git gc --prune=now` only after the user accepts more aggressive cleanup.
+Report the commit, checks and gaps, per-remote results, archive and remaining branches as applicable. Leave [repository maintenance](../../../docs/testing_and_merge_flow.md#104-推送与清理) separate from `/git`.

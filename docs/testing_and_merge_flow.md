@@ -16,12 +16,7 @@
 
 ## 1. 最小验证清单
 
-按 [AGENTS.md 的验证矩阵](../AGENTS.md#6-validation-matrix) 和本文 [10.1 节](#101-按变更类型选择验证) 选择与改动范围匹配的检查：
-
-- 仅文档、规则或 Skill：`git diff --check -- <paths>` 与内容一致性检查。
-- Python 后端：metadata 测试、相关导入及受影响的行为检查。
-- 前端源码：生产构建；YAML parser / ExperimentEngine 改动补对应行为检查。
-- 硬件控制语义：软件检查之外，还需用户／实验室确认实机 smoke test；软件通过不能代替实机确认。
+按 [AGENTS.md 的验证矩阵](../AGENTS.md#6-validation-matrix) 选择检查，跨模块改动合并各项要求。[第 10.1 节](#101-按变更类型选择验证) 提供命令。记录实际使用的环境、验证范围、失败与跳过原因，实机证据单列。
 
 ---
 
@@ -43,7 +38,7 @@
 - 设备 start / stop / emergency_stop 语义变化
 - 真实等待条件依赖设备读数的改动
 
-最低实机 smoke test 建议：
+按改动影响选择检查项目，记录现场已验证的行为和待确认事项。执行实机检查前需确认现场条件和本次操作授权。以下为实验室检查示例。
 
 - 加热器连接、设温、停止
 - 泵连接、单通道启动、停止
@@ -70,14 +65,7 @@ python tests\test_hardware.py --port COMx --confirm-hardware-write
 - metadata / `sample_id` / `samples.csv` 逻辑变化
 - merge / push / 构建 / 产物处理流程变化
 
-文档更新目标：
-
-- 项目入口：`README.md`
-- AI 规则：`context/PROJECT_CONTEXT.md`
-- 用户行为：`docs/user_guide.md`
-- 开发维护：`docs/developer_guide.md`
-- YAML 规范：`docs/experiment_yaml_spec.md`
-- 故障排查：`docs/troubleshooting.md`
+按 [文档对应表](../AGENTS.md#5-documentation-mapping) 选择受影响的文档。诊断路径或恢复操作变化时，同时核对 [故障排查](troubleshooting.md)。代理规则与项目事实的分工见 [第 10.2 节](#102-文档同步对应关系)。
 
 ---
 
@@ -100,8 +88,7 @@ python tests\test_hardware.py --port COMx --confirm-hardware-write
 
 ### 4.2 前端构建产物
 
-- `src/web/static/` 是被 Git 忽略的前端构建目录
-- 构建时会被覆盖，不进入提交
+[Vite 配置](../frontend/vite.config.ts)默认清空并重建 `src/web/static/`，该目录被 Git 忽略，在用的源码服务可能直接读取它。验证时按第 10.1 节指定新的输出目录。隔离构建通过、静态文件发布、服务实际加载和桌面安装分别核验。仅测试、提交或推送时，不覆盖正式目录、不重启服务。
 
 ### 4.3 提交前检查
 
@@ -158,6 +145,8 @@ git commit -m "fix: your message"
 
 ### 6.2 推送当前分支
 
+取得推送授权后，先用 `git remote` 核对目标，再用 `git ls-remote <remote> refs/heads/master refs/heads/<branch>` 分别读取两端的实时引用。核对提交关系，遇到意外分叉先查清原因。推送后逐端再读目标引用，与本地提交的完整 SHA 比对。
+
 当前仓库常用双远程：
 
 - `origin`：Gitee
@@ -204,9 +193,9 @@ git -c http.proxy="<verified-proxy-url>" push <failed-remote> <branch>
 - 按验证矩阵选定的测试通过
 - 涉及前端源码时，对应测试和生产构建通过；纯文档/规则不要求构建
 - 文档已同步
-- `git status --short` 干净或只包含本次改动
+- 本次改动已提交，切换到 `master` 合并前确认工作区干净。保留无关改动，避免覆盖用户文件。
 - 未跟踪文件不是临时脚本或运行产物
-- 如果触及设备时序，已完成至少一轮实机 smoke test
+- 涉及硬件控制时，单列用户或实验室的确认范围和待验事项。触及设备时序时，合并前至少完成一轮对应的实机 smoke test。
 
 ---
 
@@ -233,7 +222,7 @@ git -c http.proxy="<verified-proxy-url>" push <failed-remote> <branch>
 - 一个分支只承载一个明确主题
 - 合并进 `master` 后，任务分支先打附注归档标签并同步到所有已配置远程，核验通过后再删除本地和远程分支引用；归档失败时保留分支
 
-推荐命名：
+代理任务默认使用 `codex/<topic>`。其他常用命名如下。
 
 - `feature/<topic>`
 - `fix/<topic>`
@@ -253,12 +242,12 @@ git -c http.proxy="<verified-proxy-url>" push <failed-remote> <branch>
 
 ### 9.1 标准生命周期
 
+确认建分支授权和主线基线后，可按下例创建任务分支。提交与推送分别按第 6 节执行。合并前按第 7 节核验，确认合并授权，优先快进。无法快进时先核对分叉，保留各方提交。
+
 ```bash
 git checkout master
-git pull <remote> master
-git checkout -b feature/<topic>
-git push origin feature/<topic>
-git push github feature/<topic>
+git pull --ff-only <remote> master
+git checkout -b codex/<topic>
 ```
 
 合并回 `master` 后，先归档再删除分支。以下命令为占位示例，不应整段未经核验执行；每一步失败即停止清理：
@@ -300,45 +289,39 @@ git branch -d <branch-name>
 
 ## 10. Codex `/git` 判断式流程
 
-Codex 收到 `/git` 时，按以下含义执行：
-
-```text
-按需验证 -> 按需更新文档 -> 提交 -> 等待用户确认后推送
-```
+`/git` 按 [heat-git](../.codex/skills/heat-git/SKILL.md) 完成验证、必要的文档同步和本地提交。推送和合并各自需要明确授权，同一请求已覆盖的步骤无需重复询问。
 
 ### 10.1 按变更类型选择验证
 
-完整 pytest 收集需要先安装测试依赖：
+按[验证矩阵](../AGENTS.md#6-validation-matrix)选用以下命令。仅改文档、规则或技能时，运行 `git diff --check -- <paths>`，检查相对链接和规则一致性。新增文件另查内容，提交前运行 `git diff --cached --check`。未影响运行行为时无需全量测试或构建。
+
+**Python 后端**。先确认解释器和项目依赖，例如本机的 `heat` 环境。以下命令从仓库根目录运行。按变更范围选择模块和行为用例，最后两行用于 Campaign。
 
 ```powershell
-python -m pip install -e ".[test]"
-python -m pytest -q
+python tests\test_metadata.py
+python -c "import src.web.app; import src.web.api.experiments; import src.web.api.ws"
+python -c "import src.web.api.campaigns; import src.campaigns.store; import src.ml.planner"
+python -m pytest tests\test_campaigns.py -q
 ```
 
-直接运行 `tests\test_campaigns.py` 不会执行 pytest fixture 测试，不能把其退出码 0 当作测试通过。
+直接运行 `tests\test_campaigns.py` 不会执行 pytest fixture 测试。需要完整回归时运行 `python -m pytest -q tests`。若缺少必要依赖，按 AGENTS.md 的授权规则处理。项目测试依赖可用 `python -m pip install -e ".[test]"` 安装。实验数据隔离见第 4.1 节。
 
-不是所有提交都需要完整编译验证：
+**前端源码**。在 `frontend` 目录运行相关 Node 测试和隔离生产构建。示例运行全部前端测试，构建脚本包含 TypeScript 检查。每次使用新的输出目录，避免覆盖已有产物。
 
-| 变更类型 | 默认验证 |
-| --- | --- |
-| 仅文档、规则、Skill | `git diff --check -- <paths>` + 内容一致性检查 |
-| Python 后端 | `python tests\test_metadata.py` + 相关 import 与受影响的行为检查 |
-| Campaign / planner | 后端检查 + `import src.web.api.campaigns; import src.campaigns.store; import src.ml.planner` |
-| 前端源码 | `cd frontend; npm run build -- --mode production` |
-| YAML parser / ExperimentEngine | metadata 测试 + 定向行为或 import 检查 |
-| 硬件控制语义 | 软件检查 + 用户/实验室实机 smoke test 确认 |
+```powershell
+node --import tsx --test 'tests/*.test.ts'
+$buildDir = '../output/frontend-check-' + [guid]::NewGuid().ToString('N')
+npm run build -- --mode production --outDir $buildDir
+```
+
+界面验证使用模拟数据和隔离接口。Vite 默认会将 `/api` 和 `/ws` 转到本机 8000 端口，详见[日常开发说明](daily_development.md)。构建后即使指定了隔离目录，也要检查第 10.4 节的生成声明。
 
 ### 10.2 文档同步对应关系
 
-| 变更场景 | 应同步文档 |
-| --- | --- |
-| 新页面、新按钮、新用户操作流程 | `docs/user_guide.md` |
-| API、请求/响应字段、后端架构或开发流程 | `docs/developer_guide.md` |
-| YAML action、wait type、metadata 字段或实验文件格式 | `docs/experiment_yaml_spec.md` |
-| `sample_id`、`samples.csv`、campaign、trial、recommendation、characterization | `docs/campaign_workflow.md`；用户可见时也更新 `docs/user_guide.md` |
-| 验证、分支、提交、合并、推送或 `/git` 流程 | `docs/testing_and_merge_flow.md` |
-| 项目定位、主要能力、启动方式 | `README.md` |
-| AI 长期需要知道的项目事实、硬件边界、agent 规则 | `context/PROJECT_CONTEXT.md` 和/或 `AGENTS.md` |
+- [AGENTS.md](../AGENTS.md) 维护代理行为、安全与授权边界，以及文档对应表和验证矩阵。
+- [项目上下文](../context/PROJECT_CONTEXT.md) 保存带日期的项目快照、证据来源、历史记录与待确认事项。更新快照时保留历史原文，旧授权仅说明当时的操作。
+- [heat-git](../.codex/skills/heat-git/SKILL.md) 维护代理执行 Git 任务的步骤和失败处理。
+- 本文维护开发者使用的验证命令、提交、合并与归档流程。变更流程时同步检查相关入口和引用。
 
 ### 10.3 PowerShell 性能约定
 
@@ -353,6 +336,5 @@ python -m pytest -q
 
 ### 10.4 推送与清理
 
-- `/git` 不自动推送；必须等待用户明确确认。
 - `frontend/auto-imports.d.ts` 和 `frontend/components.d.ts` 是生成声明文件，提交前先看内容 diff 和 EOL 状态。
 - Git 提示 unreachable loose objects 通常是对象积累，不是代码错误；不放入 `/git` 默认流程。需要维护时单独执行 `git count-objects -v` 和 `git gc`，更激进的 `git gc --prune=now` 需用户确认。
