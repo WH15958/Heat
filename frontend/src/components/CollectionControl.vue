@@ -12,11 +12,11 @@
         <header class="axis-heading">
           <img :src="axis.collection_axis === 'radial' ? platformIcon : turntableIcon" alt="" />
           <div><h2>{{ axis.collection_axis === 'radial' ? '移动平台' : '接样转盘' }}</h2><span>{{ axis.collection_axis === 'radial' ? 'YX-HA02C' : 'CL-01A' }}</span></div>
-          <el-tag :type="!axis.read_ok ? 'info' : axis.busy ? 'warning' : 'success'" effect="light">{{ statusLabel(axis) }}</el-tag>
+          <el-tag :type="!axis.read_ok ? 'info' : axis.stop_confirmed && !axis.motion_blocked ? 'success' : 'warning'" effect="light">{{ statusLabel(axis) }}</el-tag>
         </header>
         <div class="card-body">
           <div class="connection-row"><span>{{ axis.connection_port || '串口待匹配' }}</span>
-            <DeviceConnectionControls :device-key="'turntable:'+axis.device_id" :connected="axis.connected" :loading="pending > 0" :connect-disabled="!axis.configured || axis.binding_resolved === false" :disconnect-disabled="!idle(axis) || !!axis.experiment_owned" @connect="connect(axis)" @disconnect="disconnect(axis)" />
+            <DeviceConnectionControls :device-key="'turntable:'+axis.device_id" :connected="axis.connected" :loading="pending > 0" :connect-disabled="!axis.configured || axis.binding_resolved === false" :disconnect-disabled="!idle(axis) || !axis.stop_confirmed || !!axis.experiment_owned" @connect="connect(axis)" @disconnect="disconnect(axis)" />
           </div>
           <el-alert v-if="axis.action?.error || axis.read_error || axis.connection_error || axis.binding_error" :title="axis.action?.error || axis.read_error || axis.connection_error || axis.binding_error || ''" type="error" :closable="false" show-icon />
           <div class="axis-toolbar">
@@ -24,6 +24,7 @@
             <el-button :disabled="!axis.connected || pending > 0" @click="refresh(axis)">刷新</el-button>
             <el-button type="danger" plain :disabled="!axis.connected" @click="send(axis, { action: 'stop' })">停止</el-button>
           </div>
+          <el-button v-if="axis.collection_axis === 'radial' && axis.platform_zero_token" :disabled="!canConfirmZero" type="warning" plain @click="confirmZero(axis)">确认平台静止且在外圈零点</el-button>
           <div class="primary-controls">
             <template v-if="axis.collection_axis === 'rotation'">
               <div class="bottle-row">
@@ -42,7 +43,7 @@
             <p class="blocked-reason" role="status">{{ blockedReason(axis) || '\u00a0' }}</p>
           </div>
           <details class="advanced"><summary>高级操作</summary>
-            <div class="diagnostics"><span>当前坐标 <b>{{ axis.read_ok ? axis.position : '未知' }}</b></span><span v-if="axis.action?.target != null">目标 {{ axis.action.target }}</span><span>速度 {{ axis.read_ok ? axis.speed_raw : '未知' }}</span><span>输入 {{ axis.read_ok ? axis.input_raw : '未知' }}</span></div>
+            <div class="diagnostics"><span>状态码 <b>{{ axis.read_ok && axis.work_state != null ? '0x' + axis.work_state.toString(16).padStart(2, '0') : '未知' }}</b></span><span>当前坐标 <b>{{ axis.read_ok ? axis.position : '未知' }}</b></span><span v-if="axis.action?.target != null">目标 {{ axis.action.target }}</span><span>速度 {{ axis.read_ok ? axis.speed_raw : '未知' }}</span><span>输入 {{ axis.read_ok ? axis.input_raw : '未知' }}</span></div>
             <p v-if="axis.action">{{ turntableResult[axis.action.result] || axis.action.result }}<span v-if="axis.action.position_error != null"> · 到位偏差 {{ axis.action.position_error }} 计数</span></p>
             <template v-if="axis.collection_axis === 'radial'">
               <p>原始计数 · 范围 {{ platformMinimum }} 至 0 · 固定低速</p>
@@ -58,13 +59,14 @@
         </div>
       </section>
     </div>
-    <details class="commissioning"><summary><span class="commissioning-dot"></span>调试中 <span>操作说明</span></summary><p>四圈定位抽查已通过；平台偶发通信超时、跨圈路径与水测仍待验收。两轴停止后，可从当前角度直接选瓶或换圈。操作前确认停泵、NC废液位并完成滴液等待；每次到位观察瓶口对准。直接沿用固定装置的标定坐标；若控制器坐标被清零或装置关系改变，请先重新定位校正。机械回零仅用于校正，不是日常操作前置条件。</p></details>
+    <details class="commissioning"><summary><span class="commissioning-dot"></span>调试中 <span>操作说明</span></summary><p>四圈定位抽查已通过；平台偶发通信超时、跨圈路径与水测仍待验收。两轴停止后，可从当前角度直接选瓶或换圈。平台初始复位时，须现场核对平台静止且对准外圈零点；停止未确认时不可用此方式解除阻断。操作前确认停泵、NC废液位并完成滴液等待；每次到位观察瓶口对准。直接沿用固定装置的标定坐标；若控制器坐标被清零或装置关系改变，请先重新定位校正。机械回零仅用于校正，不是日常操作前置条件。</p></details>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { usePendingConfirmation } from '../composables/pendingConfirmation'
 import turntableIcon from '../assets/theme/turntable.svg'
 import platformIcon from '../assets/theme/collection-platform.webp'
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
@@ -77,7 +79,18 @@ const radial = computed(() => axes.value.find(a => a.collection_axis === 'radial
 const pending = ref(0), stopping = ref(false), jog = ref(50), bottle = ref(1)
 const absolutePosition = ref(0), relativeSteps = ref(-500)
 const ringNames = ['最外圈', '第二圈', '第三圈', '最内圈']
-function idle(a?: TurntableState) { return !!a && a.connected && a.read_ok && a.busy === false && a.stop_confirmed && !a.motion_blocked && !['accepted', 'running', 'unknown', 'stop_unconfirmed'].includes(a.action?.result || '') }
+const confirmation = usePendingConfirmation()
+function resetAtZero(a: TurntableState) {
+  return a.collection_axis === 'radial' && a.connected && a.read_ok && a.work_state === 0 && a.speed_raw === 0
+    && a.position === 0 && a.busy === false && !a.motion_blocked && !a.stop_required && !a.action
+}
+const canConfirmZero = computed(() => !props.demo && pending.value === 0 && !axes.value.some(a => a.experiment_owned)
+  && idle(rotation.value) && !!radial.value?.platform_zero_token && resetAtZero(radial.value))
+function idle(a?: TurntableState) {
+  return !!a && a.connected && a.read_ok && a.busy === false && !a.motion_blocked && !a.stop_required
+    && (a.stop_confirmed || (!!a.platform_zero_confirmed && resetAtZero(a)))
+    && !['accepted', 'running', 'unknown', 'stop_unconfirmed'].includes(a.action?.result || '')
+}
 const bothIdle = computed(() => !axes.value.some(a => a.experiment_owned) && pending.value === 0 && idle(rotation.value) && idle(radial.value))
 const ring = computed(() => idle(radial.value) ? (radial.value?.ring_positions || []).findIndex(position => Math.abs(position - radial.value!.position!) <= (radial.value?.position_tolerance ?? 0)) : -1)
 const bottles = computed(() => { if (ring.value < 0) return []; const counts = radial.value?.ring_counts || []; const first = 1 + counts.slice(0, ring.value).reduce((a, b) => a + b, 0); return Array.from({ length: counts[ring.value] || 0 }, (_, i) => first + i) })
@@ -87,16 +100,27 @@ const platformMinimum = computed(() => radial.value?.ring_positions?.[3] ?? -444
 const ringLabel = computed(() => !radial.value?.connected || !radial.value.read_ok ? '未确认' : radial.value.busy ? '移动中' : ring.value >= 0 ? ringNames[ring.value] : idle(radial.value) ? '圈间位置' : '未确认')
 const canBottle = computed(() => bothIdle.value && ring.value >= 0)
 const canRing = computed(() => bothIdle.value)
-const canHome = computed(() => !axes.value.some(a => a.experiment_owned) && pending.value === 0 && idle(radial.value) && rotation.value?.connected && rotation.value.read_ok && !rotation.value.motion_blocked && (idle(rotation.value) || rotation.value.work_state === 0))
+const canHome = computed(() => !axes.value.some(a => a.experiment_owned) && pending.value === 0 && idle(radial.value) && rotation.value?.connected && rotation.value.read_ok && !rotation.value.motion_blocked && (idle(rotation.value) || (rotation.value.work_state === 0 && rotation.value.busy === false && rotation.value.speed_raw === 0)))
 const currentBottle = computed(() => { if (!bothIdle.value || !rotation.value || ring.value < 0) return null; const rev = rotation.value.counts_per_revolution!; const offset = ((rotation.value.position! % rev) + rev) % rev; const i = bottles.value.findIndex((_, i) => Math.round(i * rev / bottles.value.length) === offset); return i < 0 ? null : bottles.value[i] })
 function canJog(a: TurntableState) { return bothIdle.value && a.collection_axis === 'rotation' }
 function statusLabel(a: TurntableState) {
-  return !a.connected ? '未连接' : !a.read_ok ? '状态未知' : a.busy ? '运动中' : a.stop_confirmed ? '已停止' : '确认中'
+  if (!a.connected || !a.read_ok) return !a.connected ? '未连接' : '状态未知'
+  if (a.stop_required) return '停止未确认'
+  if (a.busy) return '运动中'
+  if (a.motion_blocked) return '运动受限'
+  if (a.work_state === 0) return a.platform_zero_confirmed ? '复位 · 零点已核对' : '控制器复位'
+  return a.stop_confirmed ? '已停止' : '确认中'
 }
 function blockedReason(a: TurntableState) {
   if (axes.value.some(axis => axis.experiment_owned)) return '引导式实验正在占用接样系统'
   if (!rotation.value?.connected || !radial.value?.connected) return '请先连接两台设备'
   if (!rotation.value.read_ok || !radial.value.read_ok) return '状态未知，请刷新或检查通信'
+  const blocked = axes.value.find(axis => axis.stop_required)
+  if (blocked) return `${blocked.collection_axis === 'radial' ? '移动平台' : '转盘'}停止未确认，请现场核查；刷新或确认零点不能解除阻断`
+  if (radial.value.work_state === 0 && !idle(radial.value) && !radial.value.busy) {
+    if (!radial.value.platform_zero_token) return '平台复位，尚未满足初始零点确认条件，请核对位置和状态码'
+    return idle(rotation.value) ? '平台复位，请现场核对静止和外圈零点后确认' : '平台复位，需先确认转盘已停止'
+  }
   if (!bothIdle.value) return '等待两轴停止确认'
   if (a.collection_axis === 'rotation' && ring.value < 0) return '平台在圈间，请先选择目标圈'
   return ''
@@ -124,11 +148,22 @@ async function connect(a: TurntableState) {
 async function disconnect(a: TurntableState) {
   if (props.demo) return
   pending.value++; try { emit('update', (await turntableApi.disconnect(a.device_id)).data) } catch (e) { failure(e) } finally { pending.value-- } }
+async function confirmZero(a: TurntableState) {
+  const { device_id: id, platform_zero_token: token } = a
+  if (!canConfirmZero.value || !token) return
+  const ok = await confirmation.confirm(id, () => ElMessageBox.confirm(
+    `请现场确认移动平台 ${id}（${a.connection_port || '端口未知'}）已静止，且实际对准最外圈标定零点。仅核对位置，不移动、不清零，不代替停止确认。`,
+    '核对平台外圈零点', { type: 'warning', confirmButtonText: '已现场核对', cancelButtonText: '取消' }),
+    () => !!canConfirmZero.value && radial.value?.device_id === id && radial.value.platform_zero_token === token)
+  if (ok) await send(a, { action: 'confirm_platform_zero', expected_position: 0, platform_zero_token: token })
+}
 async function send(a: TurntableState, body: TurntableCommand) {
   if (props.demo) return
-  if (body.action !== 'stop') {
+  if (body.action === 'stop') confirmation.cancel()
+  else {
     if (pending.value > 0) return
-    if (body.action === 'home' ? !canHome.value
+    if (body.action === 'confirm_platform_zero' ? !canConfirmZero.value
+      : body.action === 'home' ? !canHome.value
       : body.action === 'select_bottle' ? !canBottle.value
       : body.action === 'return_start' ? !canStart.value
       : ['select_ring', 'platform_absolute', 'platform_relative'].includes(body.action) ? !canRing.value

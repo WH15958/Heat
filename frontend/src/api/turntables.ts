@@ -34,6 +34,9 @@ export interface TurntableState {
   state_name: string
   stop_confirmed: boolean
   motion_blocked: boolean
+  stop_required?: boolean
+  platform_zero_token?: string | null
+  platform_zero_confirmed?: boolean
   homed: boolean
   home_enabled: boolean
   position_encoding_verified: boolean
@@ -49,6 +52,7 @@ export interface TurntableState {
 
 export type TurntableDirection = 'positive' | 'negative'
 export type TurntableCommand =
+  | { action: 'confirm_platform_zero'; expected_position: 0; platform_zero_token: string }
   | { action: 'return_start'; expected_position: number }
   | { action: 'platform_absolute'; position: number; expected_position: number }
   | { action: 'platform_relative'; steps: number; expected_position: number }
