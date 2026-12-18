@@ -8,15 +8,16 @@ export interface DeviceStatus {
   tone: 'info' | 'success' | 'primary' | 'warning' | 'danger'
   hint?: string
   readFailed?: boolean
+  connectionPending?: boolean
 }
 
 const disconnected: DeviceStatus = { label: '未连接', tone: 'info' }
-const unknown: DeviceStatus = { label: '状态未知', tone: 'warning' }
+const unknown: DeviceStatus = { label: '状态未知', tone: 'warning', connectionPending: true }
 const online: DeviceStatus = { label: '在线', tone: 'success' }
 const running: DeviceStatus = { label: '运行中', tone: 'success' }
 
 function readFailure(error: string): DeviceStatus {
-  return { label: error === 'read_timeout' ? '读取超时' : '读取失败', tone: 'warning', readFailed: true }
+  return { ...unknown, label: error === 'read_timeout' ? '读取超时' : '读取失败', readFailed: true }
 }
 
 function actionIssue(result?: string): DeviceStatus | undefined {
@@ -34,7 +35,7 @@ export function describeSyringe(state: Partial<SyringeState>): DeviceStatus {
   if (!state.connected && state.binding_error === 'unbound') return { label: '待绑定', tone: 'warning' }
   if (state.configured === false) return { label: '待配置', tone: 'warning' }
   if (!state.connected) return disconnected
-  if (state.action?.result === 'stop_unconfirmed') return { label: '停止未确认', tone: 'danger', hint: state.action.error }
+  if (state.action?.result === 'stop_unconfirmed') return { label: '停止未确认', tone: 'danger', hint: state.action.error, connectionPending: !state.read_ok }
   if (!state.read_ok) return state.read_error ? { ...readFailure(state.read_error), hint: state.read_error }
     : { ...unknown, hint: '尚无有效读数，无法确认当前位置。' }
 
@@ -102,7 +103,8 @@ export function describePump(connected: boolean, data?: PumpRealtimeData): Devic
   const channels = Object.values(data.channels || {})
   if (!channels.length) return unknown
   const failures = channels.filter(channel => channel.read_ok === false).length
-  if (failures) return { label: failures === channels.length ? '读取失败' : '部分通道读取失败', tone: 'warning', readFailed: true }
+  if (failures && !channels.some(channel => channel.read_ok === true)) return readFailure('read_failed')
+  if (failures) return { label: '部分通道读取失败', tone: 'warning', readFailed: true }
   return channels.every(channel => channel.read_ok === true && channel.running != null) ? online : unknown
 }
 
@@ -110,7 +112,7 @@ export function describeTurntable(state: Partial<TurntableState>): DeviceStatus 
   if (state.configured === false) return { label: '待配置', tone: 'warning' }
   if (!state.connected) return disconnected
   const issue = actionIssue(state.action?.result)
-  if (issue) return issue
+  if (issue) return state.read_ok ? issue : { ...issue, connectionPending: true }
   if (!state.read_ok) return state.read_error ? readFailure(state.read_error) : unknown
   if (state.motion_blocked) return { label: '运动受限', tone: 'warning' }
   return state.busy ? running : online
@@ -120,6 +122,20 @@ export function describeValve(connected: boolean, readOk?: boolean, relay?: bool
   if (!connected) return disconnected
   if (readOk === false) return readFailure('read_failed')
   return readOk && typeof relay === 'boolean' ? online : unknown
+}
+
+// Full live frames omit disconnected serial devices; controller snapshots have an explicit flag.
+export function sampleConnected(sample?: object | null) {
+  return !!sample && (!('connected' in sample) || sample.connected === true)
+}
+
+export function summarizeConnections(members: { online: boolean; status: DeviceStatus }[], stale: boolean) {
+  const count = members.length
+  const online = members.filter(device => device.online)
+  const connectedCount = stale ? 0 : online.filter(device => !device.status.connectionPending).length
+  const connectionLabel = !online.length ? '未连接' : stale ? '待采样' : !connectedCount ? '连接待确认'
+    : count === 1 ? '已连接' : `${connectedCount} / ${count} 已连接`
+  return { count, connectedCount, connectionLabel }
 }
 
 export type StatusCount = Pick<DeviceStatus, 'label' | 'tone'> & { count: number }

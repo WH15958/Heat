@@ -9,6 +9,7 @@ import * as vue from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import * as calculations from '../src/utils/pumpCalculations'
 import * as history from '../src/utils/monitorHistory'
+import { describePump } from '../src/utils/deviceStatus'
 
 function websocket() {
   const mounts: (() => void)[] = [], unmounts: (() => void)[] = []
@@ -94,7 +95,8 @@ async function renderPump(status: any) {
   runInNewContext(code, { exports, require: (name: string) => imports[name] ?? { default: {} } })
   const channel = { mode: 'FLOW_MODE', tubeModel: 11, flowRate: 15, flowUnit: 1,
     maxFlowRate: 18.75, tubeSegmentLengthsCm: [null], direction: 'CW' }
-  const app = createSSRApp(exports.default, { pumpId: 'pump1', pump: {
+  const app = createSSRApp(exports.default, { pumpId: 'pump1',
+    status: describePump(true, { device_id: 'pump1', channels: { 1: status } }), pump: {
     connected: true, channels: Object.fromEntries([1, 2, 3, 4].map(ch => [ch, { ...channel }])) }, channelStatus: () => status })
   app.config.warnHandler = () => {}
   for (const name of ['ElCard', 'ElTag', 'ElAlert', 'ElSelect', 'ElOption', 'ElInputNumber', 'ElButton', 'ElRadioGroup', 'ElRadioButton', 'ElDivider']) {

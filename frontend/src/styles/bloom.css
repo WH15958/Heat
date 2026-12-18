@@ -66,7 +66,16 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
 :root[data-light="1"] { --rail-ink:#e6f2ff; --pet-blend:normal; }
 @media (prefers-color-scheme:dark) { :root[data-light="2"] { --rail-ink:#e6f2ff; --pet-blend:normal; } }
 .heat-shell :is(.brand span,.nav-caption,.nav-item:not(.active):not(:hover),.experiment-subnav a:not(.active):not(:hover)) { color:var(--rail-ink,#395a79); }
-@media (max-width:1199px),(max-height:680px) { .bloom-panel .dock-pref { display:none; } }
+@media (min-width:768px) {
+  #rail-dock:not(:empty) { flex:1 0 70px; container:rail-dock / size; }
+}
+@media (min-width:768px) and (max-height:760px) {
+  .heat-shell .app-sidebar { padding-block:14px 10px; }
+  .brand { padding-bottom:14px; }
+  .nav-caption { padding-block:12px 8px; }
+  .heat-shell .nav-item { padding-block:10px; margin-bottom:4px; }
+  .bloom-tools { padding-top:8px; }
+}
 @media (min-width:768px) and (max-width:1199px) {
   .heat-shell { --rail:78px; }
   .heat-shell .app-sidebar { padding:19px 9px; }
@@ -79,7 +88,7 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
   .heat-shell { --rail:0px; --topbar:58px; }
   .heat-shell .app-sidebar { position:sticky; height:var(--topbar); width:100%; flex-direction:row; align-items:center; padding:0 12px; gap:10px; overflow:visible; border-bottom:1px solid var(--edge); }
   .app-sidebar .brand { padding:0; margin-right:auto; }
-  .brand span, #rail-dock, .app-sidebar nav { display:none; }
+  .brand span, #rail-dock, .app-sidebar nav, .bloom-panel .dock-pref { display:none; }
   .brand img { width:86px; height:40px; }
   .bloom-tools { border:none; padding:0; }
   .bloom-tools > .bloom-open, .mobile-menu { padding:8px 10px; min-height:36px; font-size:13px; }
@@ -95,7 +104,8 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
   .preview-note strong { padding:2px 4px; }
   .bloom-art { max-width:48%; opacity:.26; }
 }
-@media (max-height:760px) { .heat-shell .control-main .page-heading { min-height:84px; padding-block:9px; margin-bottom:10px; } .control-main .page-heading p { display:none; } }
+@media (max-height:760px) { .heat-shell .control-main .page-heading { min-height:84px; padding-block:9px; margin-bottom:10px; } }
+@media (max-height:620px) { .control-main .page-heading p { display:none; } }
 
 /* Channel identity is independent of season, connection status and alarm colours. */
 :root { --heater1:#1567c4; --heater2:#ad5b12; --heater3:#087e73; --heater4:#8150bb; }

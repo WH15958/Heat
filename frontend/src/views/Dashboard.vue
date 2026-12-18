@@ -126,7 +126,7 @@
             <div class="card-header">
               <div class="device-heading"><img :src="microwaveArtwork" alt="" /><div><h2>微波仪</h2><span>{{ id }} 监测</span></div></div>
               <div class="microwave-tags">
-                <el-tag v-if="wsConnected && microwave.connected" type="info">串口已连接</el-tag>
+                <el-tag v-if="wsConnected && microwave.connected" type="info">串口已打开</el-tag>
                 <el-tag :type="microwave.status.tone">{{ microwave.status.label }}</el-tag>
               </div>
             </div>
@@ -217,7 +217,7 @@ import { devicesApi } from '../api/devices'
 import { useWebSocket, type HeaterRealtimeData, type PumpRealtimeData, type PumpChannelData, type MicrowaveRealtimeData } from '../composables/useWebSocket'
 import type { SyringeState } from '../api/syringePumps'
 import { turntableResult, turntableWorkState, type TurntableState } from '../api/turntables'
-import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, summarizeStatuses, syringeReadings, type DeviceStatus } from '../utils/deviceStatus'
+import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, sampleConnected, summarizeConnections, summarizeStatuses, syringeReadings, type DeviceStatus } from '../utils/deviceStatus'
 import { MONITOR_FRESHNESS_MS } from '../utils/monitorHistory'
 import pumpArtwork from '../assets/theme/pump.webp'
 import syringePumpArtwork from '../assets/theme/syringe-pump.webp'
@@ -275,7 +275,7 @@ const dashboardDevices = computed(() => {
       const live = liveDevices[id]
       const config = registered[id]
       const configured = (kind !== 'syringe_pumps' && kind !== 'turntables') || (live && 'configured' in live ? live.configured : config?.configured) !== false
-      const online = configured && (wsConnected.value ? Boolean(live && (!('connected' in live) || live.connected)) : Boolean(config?.connected))
+      const online = configured && wsConnected.value && sampleConnected(live)
       const needsReadFlag = kind === 'syringe_pumps' || kind === 'turntables' || kind === 'valves'
       const readFailed = live && (('error' in live && live.error) || (needsReadFlag && (!('read_ok' in live) || live.read_ok !== true)))
       const turntableReadAt = live && 'read_at' in live ? Date.parse(live.read_at || '') : NaN
@@ -284,7 +284,7 @@ const dashboardDevices = computed(() => {
       if (!configured) status = { label: '待配置', tone: 'warning' }
       else if (!wsConnected.value) status = { label: '状态未知', tone: 'warning' }
       else if (!online) status = { label: '未连接', tone: 'info' }
-      else if (turntableStale && !readFailed) status = { label: '状态未知', tone: 'warning' }
+      else if (turntableStale && !readFailed) status = { label: '状态未知', tone: 'warning', connectionPending: true }
       else switch (kind) {
         case 'heaters': status = describeHeater(online, data?.heaters[id]); break
         case 'pumps': status = describePump(online, data?.pumps[id]); break
@@ -304,9 +304,7 @@ const dashboardDevices = computed(() => {
 })
 const deviceGroups = computed(() => deviceKinds.map(([key, name]) => {
   const members = dashboardDevices.value.filter(device => device.key.startsWith(key + ':'))
-  const connectedCount = members.filter(device => device.online).length
-  const attention = summarizeStatuses(members)
-  return { key, name, count: members.length, connectedCount, attention }
+  return { key, name, ...summarizeConnections(members, !wsConnected.value), attention: summarizeStatuses(members) }
 }).filter(group => group.count > 0))
 function deviceInfo(kind: string, id: string) {
   return dashboardDevices.value.find(item => item.key === `${kind}:${id}`)
@@ -694,11 +692,20 @@ watch([() => monitorHistory.revision, selectedDevice, wsConnected], renderCharts
 .status-light.is-busy { --light-color: #e6a23c; }
 .valve-meta { display: flex; justify-content: space-between; margin-top: 18px; color: var(--el-text-color-secondary); font-size: 13px; }
 .valve-note { margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-@media (max-width: 1299px) {
+.device-detail { container-type: inline-size; }
+@media (min-width: 901px) {
+  .dashboard { flex: 1; min-height: 0; }
+  .device-workspace { height: 100%; grid-template-rows: auto minmax(0, 1fr); }
+  .device-workspace:has(> .device-selector) { grid-template-columns: auto minmax(0, 1fr); }
+  .device-workspace:has(> .stale-note) { grid-template-rows: auto auto minmax(0, 1fr); }
+  .monitor-bar, .stale-note { grid-column: 1 / -1; }
+  .device-detail { min-height: 0; overflow-y: auto; overscroll-behavior: contain; grid-auto-rows: max-content; }
+}
+@container (max-width: 1030px) {
   .heater-tile { padding: 14px; }
   .secondary-readings b { display: block; margin-top: 4px; }
 }
-@media (max-width: 999px) {
+@container (max-width: 820px) {
   .heater-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
   .valve-status-grid, .microwave-info { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

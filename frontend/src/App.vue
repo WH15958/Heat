@@ -66,7 +66,7 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
         <BloomSettings v-model="companion" v-model:banner-dock="bannerDock" v-model:outfit="outfit" />
       </div>
     </aside>
-    <main id="main-content" class="app-main" :class="{ 'control-main': route.path === '/control' }" tabindex="-1">
+    <main id="main-content" class="app-main" :class="{ 'control-main': route.path === '/control', 'dashboard-main': route.path === '/' }" tabindex="-1">
       <header class="page-heading">
         <div class="page-title">
           <p>{{ currentPage.caption }}</p>
@@ -88,7 +88,11 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
 .control-main { height: calc(100dvh - var(--topbar)); display: flex; flex-direction: column; overflow: hidden; padding-bottom: 14px; }
 .control-main > .workspace-footer { display: none; }
 .control-main :deep(.control-panel) { flex: 1; min-height: 0; }
-@media (max-height: 620px) {
+@media (min-width: 901px) {
+  .dashboard-main { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; padding-bottom: 14px; }
+  .dashboard-main > .workspace-footer { display: none; }
+}
+@media (max-width: 900px) and (max-height: 620px) {
   .control-main { height: auto; overflow: visible; }
   .control-main :deep(.control-panel) { overflow: visible; }
   .control-main :deep(.connection-bar) { position: sticky; top: var(--topbar); z-index: 10; }

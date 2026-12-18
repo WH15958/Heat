@@ -4,7 +4,7 @@
       <div class="card-header">
         <div class="device-heading"><img :src="deviceArtwork" alt="" /><div><h2>微波仪</h2><span>{{ microwaveId }} 控制</span></div></div>
         <div class="header-tags">
-          <el-tag v-if="microwave.connected" type="info">串口已连接</el-tag>
+          <el-tag v-if="microwave.connected" type="info">串口已打开</el-tag>
           <el-tag :type="status.tone">{{ status.label }}</el-tag>
         </div>
         <DeviceConnectionControls :device-key="'microwave:'+microwaveId" :connected="microwave.connected" :loading="microwave.loading" :connect-disabled="microwave.bindingResolved === false" hint="确认停止后断开" @connect="$emit('connect', microwaveId)" @disconnect="$emit('disconnect', microwaveId)" />

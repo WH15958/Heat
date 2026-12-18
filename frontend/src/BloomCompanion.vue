@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps<{ outfit: number; page: string }>()
 const bannerDock = defineModel<boolean>('bannerDock', { required: true })
-const narrow = window.matchMedia('(max-width: 1199px), (max-height: 680px)')
+const narrow = window.matchMedia('(max-width: 767px)')
 const compact = ref(narrow.matches)
 const inBanner = computed(() => compact.value || bannerDock.value)
 const whale = computed(() => props.outfit === 3)
@@ -77,6 +77,8 @@ onUnmounted(() => { clearTimeout(reaction); narrow.removeEventListener('change',
 
 <style scoped>
 .companion { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 22px 0 12px; }
+.companion:not(.in-banner) { height: 100%; justify-content: flex-end; }
+.companion:not(.in-banner) .pet { min-height: 0; max-height: 100cqw; }
 .speech { position: relative; max-width: 100%; border-radius: 14px; background: white; color: #385372; border: 1px solid var(--edge); font-size: 13px; line-height: 1.5; padding: 9px 13px; box-shadow: 0 4px 14px #24527b09; text-align: center; }
 .speech::after { content: ''; position: absolute; left: calc(50% - 5px); bottom: -6px; width: 10px; height: 10px; background: white; border: solid var(--edge); border-width: 0 1px 1px 0; transform: rotate(45deg); }
 .pet { position: relative; display: grid; place-items: center; padding: 0; border: none; background: none; border-radius: 30%; width: 100%; height: clamp(132px, 21vh, 192px); cursor: grab; touch-action: none; user-select: none; }
@@ -87,6 +89,14 @@ onUnmounted(() => { clearTimeout(reaction); narrow.removeEventListener('change',
 [data-pose="sleep"] .sprite { background-position-x: 100%; }
 [data-pose="wave"] .whale { background-position: 0 100%; }
 [data-pose="sleep"] .whale { background-position: 100% 100%; }
+@container rail-dock (max-height: 245px) {
+  .companion { padding: 6px 0 10px; gap: 8px; }
+  .speech { padding: 6px 10px; font-size: 12px; }
+}
+@container rail-dock (max-height: 145px) or (max-width: 100px) {
+  .companion { padding: 4px 0 8px; }
+  .speech { display: none; }
+}
 .pulling .pet { cursor: grabbing; }
 .in-banner { position: absolute; left: 42%; transform: translateX(-50%); flex-direction: row; gap: 0; padding: 0; bottom: 5%; height: 90%; }
 .in-banner .pet { height: 100%; width: auto; aspect-ratio: 1; }
@@ -102,13 +112,13 @@ onUnmounted(() => { clearTimeout(reaction); narrow.removeEventListener('change',
   @keyframes hop { 45% { transform: translateY(-6px) rotate(-5deg); } }
 }
 @media (max-width: 1199px), (max-height: 680px) {
-  .pet { touch-action: manipulation; cursor: pointer; }
   .in-banner { left: 48%; }
   .in-banner .speech { display: none; }
   .in-banner:not([data-pose="idle"]) .speech { display: block; position: absolute; left: 92%; max-width: none; }
   .in-banner .speech::after { display: none; }
 }
 @media (max-width: 767px) {
+  .pet { touch-action: manipulation; cursor: pointer; }
   .in-banner { left: auto; right: 3%; transform: none; height: 83%; }
   .in-banner:not([data-pose="idle"]) .speech { left: 0; bottom: 0; width: 100%; padding: 3px; z-index: 1; pointer-events: none; }
 }

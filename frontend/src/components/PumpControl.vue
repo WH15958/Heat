@@ -4,8 +4,8 @@
       <div class="card-header">
         <div class="device-heading"><img :src="deviceArtwork" alt="" /><div><h2>蠕动泵</h2><span>{{ pumpId }} 控制</span></div></div>
         <div class="header-tags">
-          <el-tag :type="pump.connectionError ? 'danger' : pump.connected ? 'success' : 'info'" size="small" style="margin-right: 8px">
-            {{ pump.connectionError ? '连接异常' : pump.connected ? '已连接' : '未连接' }}
+          <el-tag :type="pump.connectionError ? 'danger' : status.tone" size="small" style="margin-right: 8px">
+            {{ pump.connectionError ? '连接异常' : status.label }}
           </el-tag>
 
         </div>
@@ -144,6 +144,7 @@
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import deviceArtwork from '../assets/theme/pump.webp'
 import { computed } from 'vue'
+import type { DeviceStatus } from '../utils/deviceStatus'
 import { PUMP_MODES, TUBE_MODELS, FLOW_UNITS, TIME_UNITS, VOLUME_UNITS, type PumpMode } from '../api/devices'
 import { calculateDeadVolumeMl, calculatePrimingTimeSeconds, convertFlowToMlMin } from '../utils/pumpCalculations'
 
@@ -168,6 +169,7 @@ interface ChannelConfig {
 
 const props = defineProps<{
   pumpId: string
+  status: DeviceStatus
   pump: {
     connected: boolean
     loading: boolean

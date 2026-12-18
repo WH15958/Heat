@@ -18,6 +18,39 @@ function dashboard() {
 
 const waiting = { configured: true, connected: true, read_ok: true, fault_code: 7, busy: false, position_trusted: false, position: 0, action: {} }
 
+test('dashboard strip reports only fresh device connections, not stale registry entries or failed reads', () => {
+  const p = dashboard()
+  try {
+    p.state.registeredDevices.value = { pumps: { p: { connected: true } }, heaters: { a: {}, b: {} } }
+    const group = (key: string) => p.state.deviceGroups.value.find((g: any) => g.key === key)
+    assert.equal(group('pumps').connectionLabel, '未连接')
+    assert.equal(group('heaters').connectionLabel, '未连接')
+    p.data.value.heaters.a = { run_status: 'STOP' }
+    assert.equal(group('heaters').connectionLabel, '1 / 2 已连接')
+    p.data.value.pumps.p = { error: 'read_timeout' }
+    assert.equal(group('pumps').connectionLabel, '连接待确认')
+    assert.equal(group('pumps').attention[0].label, '读取超时')
+    p.data.value.pumps.p = { channels: { 1: { read_ok: true, running: false } } }
+    assert.equal(group('pumps').connectionLabel, '已连接')
+    p.data.value.pumps.p.connected = false
+    assert.equal(group('pumps').connectionLabel, '未连接')
+    p.fresh.value = false
+    assert.equal(group('heaters').connectedCount, 0)
+    assert.doesNotMatch(group('pumps').connectionLabel, /已连接/)
+  } finally { p.dispose() }
+})
+
+test('unconfirmed stop warnings do not count as proof of a device connection', () => {
+  const p = dashboard()
+  try {
+    p.data.value.syringe_pumps.s = { connected: true, read_ok: false, action: { result: 'stop_unconfirmed' } }
+    const group = p.state.deviceGroups.value[0]
+    assert.equal(group.attention[0].label, '停止未确认')
+    assert.equal(group.connectionLabel, '连接待确认')
+    assert.equal(group.connectedCount, 0)
+  } finally { p.dispose() }
+})
+
 test('dashboard separates four pending initializations from faults and prioritizes overload', () => {
   const p = dashboard()
   try {

@@ -4,7 +4,7 @@
       <div class="card-header">
         <div class="device-heading"><img :src="valveArtwork" alt="" /><div><strong>三通阀</strong><div class="subtitle">{{ valveId }} · 继电器控制</div></div></div>
         <div class="badges">
-          <el-tag :type="state.connected ? 'success' : 'info'">{{ state.connected ? '已连接' : '未连接' }}</el-tag>
+          <el-tag :type="status.tone">{{ status.label }}</el-tag>
         </div>
         <DeviceConnectionControls :device-key="'valve:'+valveId" :connected="state.connected" :loading="busy" :connect-disabled="!state.binding_resolved" :disconnect-disabled="state.experiment_owned" hint="断开通信保持阀位" @connect="operate('connect')" @disconnect="operate('disconnect')" />
       </div>
@@ -40,9 +40,10 @@ import { computed, ref, watch } from 'vue'
 import valveArtwork from '../assets/theme/valve.webp'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { devicesApi, type ValveState } from '../api/devices'
+import type { DeviceStatus } from '../utils/deviceStatus'
 import { usePendingConfirmation } from '../composables/pendingConfirmation'
 
-const props = defineProps<{ valveId: string; state: ValveState; demo?: boolean }>()
+const props = defineProps<{ valveId: string; state: ValveState; status: DeviceStatus; demo?: boolean }>()
 const emit = defineEmits<{ update: [id: string, state: ValveState] }>()
 const busy = ref(false)
 const error = ref('')

@@ -306,6 +306,41 @@ for (const action of ['stop', 'stopAll', 'leave'] as const) test(`${action} whil
   } finally { p.dispose() }
 })
 
+test('control strip and total stop reporting connections when devices disappear or samples expire', () => {
+  const p = page()
+  try {
+    const s = p.state
+    s.applyDeviceData(p.registry)
+    const pump = () => s.controlDevices.value.find((g: any) => g.key === 'pump')
+    assert.equal(pump().connectionLabel, '未连接')
+    assert.equal(s.connectionSummary.value.connectionLabel, '未连接')
+    s.devices.pumps.pump1.connected = true
+    assert.equal(pump().connectionLabel, '待采样')
+    s.wsConnected.value = true
+    s.realtimeData.value = { heaters: {}, pumps: {}, microwaves: {}, valves: {} }
+    assert.equal(pump().connectionLabel, '未连接')
+    const sample = { channels: { 1: { read_ok: true, running: false } } }
+    s.realtimeData.value.pumps.pump1 = sample
+    assert.equal(pump().connectionLabel, '已连接')
+    assert.equal(s.connectionSummary.value.connectedCount, 1)
+    s.realtimeData.value.pumps.pump1 = { ...sample, connected: false }
+    assert.equal(pump().connectionLabel, '未连接')
+    assert.equal(s.channelStatus('pump1', 1), null)
+    s.realtimeData.value.pumps.pump1 = { channels: { 1: { read_ok: false } } }
+    assert.equal(pump().connectionLabel, '连接待确认')
+    assert.equal(s.connectionSummary.value.connectedCount, 0)
+    s.realtimeData.value.pumps.pump1 = sample
+    s.wsConnected.value = false
+    assert.equal(pump().connectionLabel, '待采样')
+    assert.equal(s.connectionSummary.value.connectedCount, 0)
+    assert.equal(s.devices.pumps.pump1.connected, true, 'display expiry must not disable safe disconnect')
+    s.devices.pumps.pump1.connected = false
+    s.wsConnected.value = true
+    assert.equal(pump().connectionLabel, '未连接', 'old frame cannot override a local disconnect')
+    assert.deepEqual(p.calls, [])
+  } finally { p.dispose() }
+})
+
 test('control strip distinguishes setup from device faults and read failures without sending commands', async () => {
   const p = page()
   try {

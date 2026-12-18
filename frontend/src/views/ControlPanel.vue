@@ -5,7 +5,7 @@
       <template #default><el-button size="small" type="danger" @click="refreshDevices()" :loading="deviceLoading">重试读取设备列表</el-button></template>
     </el-alert>
     <section class="connection-bar" aria-label="设备连接">
-      <div class="connection-bar-heading"><div><strong>设备连接</strong><span>已连接 {{ controlDeviceEntries.filter(d => d.connected).length }} / {{ controlDeviceEntries.length }} 台</span></div>
+      <div class="connection-bar-heading"><div><strong>设备连接</strong><span v-if="connectionSummary.count">{{ connectionSummary.connectionLabel }}</span></div>
         <div class="connection-actions">
         <el-button type="primary" :loading="connectionBatch.running.value" :disabled="demo || connectionBatch.pending.size > 0" @click="connectAll">一键连接全部设备</el-button>
         <el-button type="danger" plain :disabled="demo" @click="emergencyStop">紧急停止所有设备</el-button>
@@ -58,6 +58,7 @@
           :key="'p-' + pumpId"
           :pump-id="pumpId"
           :pump="pump"
+          :status="controlStatus(`pump:${pumpId}`)"
           :channel-status="channelStatus"
           @connect="connectPump"
           @disconnect="disconnectPump"
@@ -66,7 +67,7 @@
           @stop-all="stopPumpAll"
         />
         <section v-show="selectedDevice === 'valve'" aria-label="三通阀设备">
-          <ValveControl v-for="(valve, id) in valves" :key="id" :valve-id="id" :state="valve" :demo="demo" @update="updateValve" />
+          <ValveControl v-for="(valve, id) in valves" :key="id" :valve-id="id" :state="valve" :status="controlStatus(`valve:${id}`)" :demo="demo" @update="updateValve" />
         </section>
         <div v-show="selectedDevice === 'syringe'">
           <SyringePumpGroup ref="syringeGroup" :demo="demo" @devices="syringeDevices = $event" />
@@ -101,7 +102,7 @@ import { syringeApi, type SyringeState } from '../api/syringePumps'
 import TurntableGroup from '../components/TurntableGroup.vue'
 import { turntableApi, type TurntableState } from '../api/turntables'
 import { createConnectionBatch, connectionBatchKey, type ConnectionTarget } from '../composables/connectionBatch'
-import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, summarizeStatuses, type DeviceStatus } from '../utils/deviceStatus'
+import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, sampleConnected, summarizeConnections, summarizeStatuses, type DeviceStatus } from '../utils/deviceStatus'
 import { normalizeTubeSegmentLengths } from '../utils/pumpCalculations'
 import { confirmationEpochKey, usePendingConfirmation } from '../composables/pendingConfirmation'
 import { createDemoRegistry, isOfflineDemo } from '../composables/demoDevices'
@@ -316,20 +317,45 @@ let deviceRequest = 0
 let initialSelectionReady = false
 const syringeDevices = ref<Record<string, SyringeState>>({})
 const turntableDevices = ref<Record<string, TurntableState>>({})
+// Only the presentation follows sample availability. Keep the actual connection for safe stop/disconnect.
+function displayOnline(connected: boolean, sample?: object | null) {
+  return connected && (!wsConnected.value || sampleConnected(sample))
+}
 const controlDeviceEntries = computed(() => {
   const live = wsConnected.value ? realtimeData.value : null
-  const entry = (key: string, connected: boolean, status: DeviceStatus) => ({ key, connected, status })
+  const entry = (key: string, online: boolean, status: DeviceStatus) => ({ key, online, status })
   return [
-    ...Object.entries(valves).map(([id, device]) => entry(`valve:${id}`, device.connected,
-      describeValve(device.connected, live ? device.read_ok : undefined, device.relay_energized))),
-    ...Object.entries(devices.heaters).map(([id, device]) => entry(`heater:${id}`, device.connected,
-      device.disconnectFailed ? { label: '停止未确认', tone: 'danger' } : describeHeater(device.connected, live?.heaters[id]))),
-    ...Object.entries(devices.pumps).map(([id, device]) => entry(`pump:${id}`, device.connected, describePump(device.connected, live?.pumps[id]))),
-    ...Object.entries(devices.microwaves).map(([id, device]) => entry(`microwave:${id}`, device.connected, describeMicrowave(device.connected, microwaveStatus(id)))),
-    ...Object.entries(syringeDevices.value).map(([id, device]) => entry(`syringe:${id}`, device.connected, describeSyringe(device))),
-    ...Object.entries(turntableDevices.value).map(([id, device]) => entry(`turntable:${id}`, device.connected, describeTurntable(device))),
+    ...Object.entries(valves).map(([id, device]) => {
+      const sample = live?.valves?.[id]
+      const online = displayOnline(device.connected, sample)
+      return entry(`valve:${id}`, online, describeValve(online, sample?.read_ok, sample?.relay_energized))
+    }),
+    ...Object.entries(devices.heaters).map(([id, device]) => {
+      const sample = live?.heaters?.[id]
+      const online = displayOnline(device.connected, sample)
+      const status = describeHeater(online, sample)
+      return entry(`heater:${id}`, online, device.disconnectFailed ? { ...status, label: '停止未确认', tone: 'danger' } : status)
+    }),
+    ...Object.entries(devices.pumps).map(([id, device]) => {
+      const sample = live?.pumps?.[id]
+      const online = displayOnline(device.connected, sample)
+      return entry(`pump:${id}`, online, describePump(online, sample))
+    }),
+    ...Object.entries(devices.microwaves).map(([id, device]) => {
+      const sample = microwaveStatus(id)
+      const online = displayOnline(device.connected, sample)
+      return entry(`microwave:${id}`, online, describeMicrowave(online, sample))
+    }),
+    ...Object.entries(syringeDevices.value).map(([id, device]) => entry(`syringe:${id}`,
+      displayOnline(device.connected && device.configured !== false, live?.syringe_pumps?.[id]), describeSyringe(device))),
+    ...Object.entries(turntableDevices.value).map(([id, device]) => entry(`turntable:${id}`,
+      displayOnline(device.connected && device.configured !== false, live?.turntables?.[id]), describeTurntable(device))),
   ]
 })
+function controlStatus(key: string) {
+  return controlDeviceEntries.value.find(entry => entry.key === key)!.status
+}
+const connectionSummary = computed(() => summarizeConnections(controlDeviceEntries.value, !wsConnected.value))
 const controlDevices = computed(() => [
   { key: 'heater', name: '加热器' },
   { key: 'pump', name: '蠕动泵' },
@@ -339,9 +365,7 @@ const controlDevices = computed(() => [
   { key: 'valve', name: '三通阀' },
 ].map(group => {
   const members = controlDeviceEntries.value.filter(device => device.key.startsWith(group.key + ':'))
-  const connectedCount = members.filter(device => device.connected).length
-  const attention = summarizeStatuses(members)
-  return { ...group, count: members.length, connectedCount, attention }
+  return { ...group, ...summarizeConnections(members, !wsConnected.value), attention: summarizeStatuses(members) }
 }).filter(group => group.count > 0))
 watch(controlDevices, items => {
   if (!initialSelectionReady) return
@@ -351,7 +375,7 @@ watch(controlDevices, items => {
 function channelStatus(pumpId: string, ch: number) {
   if (!wsConnected.value) return null
   const pumpData = realtimeData.value?.pumps?.[pumpId]
-  if (!pumpData || pumpData.error) return null
+  if (!pumpData || !sampleConnected(pumpData) || pumpData.error) return null
   return pumpData.channels?.[String(ch)] || null
 }
 
@@ -793,7 +817,7 @@ async function connectHeater(id: string) {
     }
     devices.heaters[id].connected = true
     devices.heaters[id].disconnectFailed = false
-    ElMessage.success(`加热器 ${id} 已连接`)
+    ElMessage.info(`加热器 ${id} 串口已打开，等待读取设备状态`)
   } catch (e: any) {
     const message = `连接失败: ${e.response?.data?.detail || e.message}`
     devices.heaters[id].connectionError = message
@@ -916,7 +940,7 @@ async function connectPump(id: string) {
       return
     }
     devices.pumps[id].connected = true
-    ElMessage.success(`蠕动泵 ${id} 已连接`)
+    ElMessage.info(`蠕动泵 ${id} 串口已打开，等待读取设备状态`)
   } catch (e: any) {
     const message = `连接失败: ${e.response?.data?.detail || e.message}`
     devices.pumps[id].connectionError = message
@@ -1139,7 +1163,7 @@ async function connectMicrowave(id: string) {
       return
     }
     devices.microwaves[id].connected = true
-    ElMessage.info(`微波仪 ${id} 串口已连接，等待读取设备状态`)
+    ElMessage.info(`微波仪 ${id} 串口已打开，等待读取设备状态`)
     await refreshDevices()
     await readMicrowaveData(id)
   } catch (e: any) {
@@ -1402,7 +1426,7 @@ function calcFlowRate(ch: ChannelConfig): number {
 </script>
 
 <style scoped>
-.control-panel { container-type: inline-size; }
+.device-detail { container-type: inline-size; }
 .device-detail :deep(.el-input__inner) { font-variant-numeric: tabular-nums; color: #294763; }
 .device-detail :deep(.unit-label),.device-detail :deep(.metric-label) { color: #526b83; }
 .control-panel { padding: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -1439,10 +1463,13 @@ function calcFlowRate(ch: ChannelConfig): number {
   .device-detail :deep(.card-header > .device-connection) { grid-column: 1; grid-row: 3; }
   .device-detail :deep(.panel-heading) { flex-wrap: wrap; }
 }
-@container (min-width: 1030px) {
+@media (min-width: 901px) {
+  .device-workspace:has(> .device-selector) { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 14px; }
+}
+@container (min-width: 800px) {
   .device-detail > section[aria-label="加热器设备"], .device-detail :deep(section[aria-label="注射泵设备"]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
-@media (max-height: 620px) {
+@media (max-width: 900px) and (max-height: 620px) {
   .device-workspace { overflow: visible; }
   .device-detail { overflow: visible; }
 }
