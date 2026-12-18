@@ -21,7 +21,7 @@
       <div class="row"><span>设备状态</span>
         <el-button :disabled="!state.connected || busy" @click="operate('status')">刷新状态</el-button>
       </div>
-      <div class="row"><span>继电器状态</span><el-tag :type="state.read_ok ? 'success' : 'warning'">{{ position }}</el-tag></div>
+      <div class="row"><span>继电器状态</span><el-tag :type="state.connected && state.read_ok && state.relay_energized != null ? 'success' : 'warning'">{{ position }}</el-tag></div>
       <div class="row"><span>流路切换</span>
         <el-button type="primary" :disabled="!state.connected || busy || state.experiment_owned" @click="switchPosition(false)">公共口 → NO（断电）</el-button>
         <el-button type="warning" :disabled="!state.connected || busy || state.experiment_owned" @click="switchPosition(true)">公共口 → NC（通电）</el-button>
@@ -48,7 +48,7 @@ const busy = ref(false)
 const error = ref('')
 const confirmations = usePendingConfirmation()
 watch([() => props.state.connected, () => props.state.connection_port, () => props.state.experiment_owned], () => confirmations.cancel(), { flush: 'sync' })
-const position = computed(() => !props.state.read_ok || props.state.relay_energized === null
+const position = computed(() => !props.state.connected || !props.state.read_ok || props.state.relay_energized == null
   ? '未知（请刷新）' : props.state.relay_energized ? '吸合 · NC（通电）' : '关闭 · NO（断电）')
 
 async function operate(action: 'connect' | 'disconnect' | 'status' | 'switch', energized?: boolean) {

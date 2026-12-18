@@ -4,15 +4,16 @@
       <div class="card-header">
         <div class="device-heading"><img :src="deviceArtwork" alt="" /><div><h2>微波仪</h2><span>{{ microwaveId }} 控制</span></div></div>
         <div class="header-tags">
-          <el-tag :type="microwave.connected ? 'success' : 'info'">{{ microwave.connected ? '已连接' : '未连接' }}</el-tag>
-          <el-tag v-if="microwave.connected" :type="statusTagType">{{ statusText }}</el-tag>
+          <el-tag v-if="microwave.connected" type="info">串口已连接</el-tag>
+          <el-tag :type="status.tone">{{ status.label }}</el-tag>
         </div>
         <DeviceConnectionControls :device-key="'microwave:'+microwaveId" :connected="microwave.connected" :loading="microwave.loading" :connect-disabled="microwave.bindingResolved === false" hint="确认停止后断开" @connect="$emit('connect', microwaveId)" @disconnect="$emit('disconnect', microwaveId)" />
       </div>
     </template>
 
-    <el-alert v-if="microwave.connectionError" :title="microwave.connectionError" type="error" :closable="false" show-icon class="connection-feedback" />
+    <el-alert v-if="microwave.connectionError && !microwave.connected" :title="microwave.connectionError" type="error" :closable="false" show-icon class="connection-feedback" />
 
+    <el-alert v-if="status.hint" :title="status.hint" type="warning" :closable="false" show-icon class="connection-feedback" />
     <el-alert
       title="启动前请确认炉门关闭、反应瓶与探头安装正确，并安排现场看护。软件无法确认炉门状态。"
       type="warning"
@@ -41,7 +42,7 @@
       <el-tag :type="faultCode ? 'danger' : 'info'" size="small">
         故障码 {{ faultCode ?? '未知' }}
       </el-tag>
-      <span v-if="faultCode === null" class="fault-text">故障状态未知，请连接设备并读取状态。</span>
+      <span v-if="faultCode === null" class="fault-text">{{ microwave.connected ? '未取得有效故障码。' : '连接设备并读取状态后可查看故障码。' }}</span>
       <span v-else-if="realtime?.faults?.length" class="fault-text">{{ realtime.faults.join('、') }}</span>
       <span v-else-if="faultCode" class="fault-text">协议未提供故障位释义，请按设备面板和说明书复核。</span>
       <span v-else class="fault-text">无故障码</span>
@@ -146,7 +147,7 @@
 
       </div>
       <div class="run-controls">
-      <p class="check-hint">{{ programConfigured ? '参数检查通过，可以启动；启动前仍需现场确认' : '请先检查程序；检查只校验参数，不启动设备' }}</p>
+      <p class="check-hint">{{ programConfigured ? '程序参数检查通过，不代表设备已就绪。启动前仍需现场确认。' : '请先检查程序；检查只校验参数，不启动设备' }}</p>
       <el-form-item label="运行控制">
         <el-button
           type="primary"
@@ -187,6 +188,7 @@ import MicrowaveHoldProgress from './MicrowaveHoldProgress.vue'
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import deviceArtwork from '../assets/theme/microwave.webp'
 import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { describeMicrowave } from '../utils/deviceStatus'
 import { microwaveTemperatureDisplay } from '../utils/microwaveTemperature'
 import { MICROWAVE_MODES, type MicrowaveMode } from '../api/devices'
 import type { MicrowaveRealtimeData } from '../composables/useWebSocket'
@@ -280,23 +282,7 @@ const bindingTagText = computed(() => {
 
 const showBindingLabel = computed(() => bindingMode.value === 'fingerprint' && Boolean(bindingLabel.value))
 
-const statusTagType = computed<TagType>(() => {
-  if (!props.microwave.connected) return 'info'
-  if (props.realtime?.error) return 'danger'
-  if (faultCode.value) return 'danger'
-  if (props.realtime?.control_active || props.realtime?.output_active) return 'success'
-  if (!props.realtime?.status_confirmed) return 'warning'
-  return 'info'
-})
-
-const statusText = computed(() => {
-  if (!props.microwave.connected) return '未连接'
-  if (faultCode.value) return '异常'
-  if (props.realtime?.error) return '状态未知'
-  if (props.realtime?.control_active || props.realtime?.output_active) return '运行中'
-  if (props.realtime?.stop_confirmed) return '已确认停止'
-  return '状态未知'
-})
+const status = computed(() => describeMicrowave(props.microwave.connected, props.realtime))
 
 function modeLabel(mode: string | undefined): string {
   const found = MICROWAVE_MODES.find(item => item.value === mode)
@@ -335,6 +321,7 @@ function formatRuntime(seconds: number | null | undefined): string {
 @media (max-width: 700px) { .card-header { flex-wrap: wrap; } .mode-help { margin: 8px 0 0; } .time-row { gap: 4px; } }
 .card-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .connection-feedback { margin-bottom: 12px; }
+.microwave-card :deep(.el-alert--warning) { color: #854b0d; }
 .program-notice { margin-bottom: 18px; }
 .program-segment { padding: 16px; margin-bottom: 16px; border: 1px solid var(--el-border-color-light); border-radius: 8px; }
 .segment-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }

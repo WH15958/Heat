@@ -101,6 +101,7 @@ import { syringeApi, type SyringeState } from '../api/syringePumps'
 import TurntableGroup from '../components/TurntableGroup.vue'
 import { turntableApi, type TurntableState } from '../api/turntables'
 import { createConnectionBatch, connectionBatchKey, type ConnectionTarget } from '../composables/connectionBatch'
+import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, summarizeStatuses, type DeviceStatus } from '../utils/deviceStatus'
 import { normalizeTubeSegmentLengths } from '../utils/pumpCalculations'
 import { confirmationEpochKey, usePendingConfirmation } from '../composables/pendingConfirmation'
 import { createDemoRegistry, isOfflineDemo } from '../composables/demoDevices'
@@ -124,7 +125,9 @@ async function connectAll() {
   await connectionBatch.run(async () => {
     const registry = (await devicesApi.list()).data
     applyDeviceData(registry)
-    for (const state of Object.values(registry.syringe_pumps || {})) syringeGroup.value?.update(state as SyringeState)
+    for (const state of Object.values(registry.syringe_pumps || {}) as SyringeState[]) {
+      if (!syringeDevices.value[state.device_id]) syringeGroup.value?.update({ ...state, read_ok: false, read_error: null })
+    }
     const targets: ConnectionTarget[] = []
     const groups = [
       { group: 'heaters', kind: 'heater', label: '加热器', connect: devicesApi.connectHeater, read: devicesApi.readHeaterData },
@@ -148,10 +151,10 @@ async function connectAll() {
         else {
           const device = (devices as any)[spec.group][id]
           if (state.connected !== undefined) device.connected = state.connected
-          device.connectionError = state.read_ok === false ? '已连接，状态未知' : null
+          device.connectionError = null
           if (spec.kind === 'microwave') {
-            if (state.read_ok === false) microwaveSnapshots[id] = { device_id: id, error: 'read_failed' }
-            else if (state.material_temperature !== undefined) microwaveSnapshots[id] = state
+            if (state.error) saveMicrowaveSnapshot(id, { device_id: id, error: state.error })
+            else if (state.material_temperature !== undefined) saveMicrowaveSnapshot(id, state)
           }
         }
       }
@@ -175,7 +178,10 @@ async function connectAll() {
               || (spec.kind === 'microwave' && !Number.isFinite(state.material_temperature))
               || (spec.kind === 'pump' && [1, 2, 3, 4].some(ch => state.channels?.[ch]?.read_ok !== true))) throw new Error('设备状态读取未确认')
             if (spec.kind !== 'turntable') update({ ...state, read_ok: true })
-          } catch (error) { update({ read_ok: false }); throw error }
+          } catch (error) {
+            update(spec.kind === 'microwave' ? { read_ok: false, error: 'read_failed' } : { read_ok: false })
+            throw error
+          }
         },
       })
     }
@@ -187,6 +193,8 @@ const STORAGE_KEY = 'heat_control_params'
 
 const { data: realtimeData, fresh: wsConnected } = useWebSocket({ enabled: !demo })
 watch(realtimeData, payload => {
+  // A one-off read must not resurface after a newer live frame expires.
+  for (const id of Object.keys(microwaveSnapshots)) delete microwaveSnapshots[id]
   for (const [id, state] of Object.entries(payload?.valves || {})) {
     if (valves[id]) valves[id] = { ...valves[id], ...state }
   }
@@ -283,7 +291,11 @@ watch(() => JSON.stringify([devices.heaters, devices.microwaves].map(group =>
   Object.entries(group).map(([id, device]) => [id, device.connected, device.connectionPort]))),
   () => confirmations.cancel(), { flush: 'sync' })
 
-const microwaveSnapshots = reactive<Record<string, MicrowaveRealtimeData>>({})
+const microwaveSnapshots = reactive<Record<string, MicrowaveRealtimeData & { expiresAt: number }>>({})
+function saveMicrowaveSnapshot(id: string, data: MicrowaveRealtimeData) {
+  // Use the same six-second validity window as the WebSocket control view.
+  microwaveSnapshots[id] = { ...data, expiresAt: Date.now() + 6000 }
+}
 const microwavePrograms = reactive<Record<string, any>>({})
 watch(() => Object.entries(devices.microwaves).map(([id, device]) =>
   [id, JSON.stringify([microwaveProgramKey(device), device.connected, device.connectionPort])] as const),
@@ -304,14 +316,20 @@ let deviceRequest = 0
 let initialSelectionReady = false
 const syringeDevices = ref<Record<string, SyringeState>>({})
 const turntableDevices = ref<Record<string, TurntableState>>({})
-const controlDeviceEntries = computed(() => [
-  ...Object.entries(valves).map(([id, device]) => ({ key: `valve:${id}`, name: '三通阀', port: device.connection_port, connected: device.connected, status: !device.connected ? '未连接' : device.read_ok ? '已连接' : '状态未知' })),
-  ...Object.entries(devices.heaters).map(([id, device], index) => ({ key: `heater:${id}`, name: `加热器${index + 1}`, port: device.connectionPort, connected: device.connected, status: device.disconnectFailed ? '连接异常' : device.connected ? '已连接' : '未连接' })),
-  ...Object.entries(devices.pumps).map(([id, device], index) => ({ key: `pump:${id}`, name: `蠕动泵${index + 1}`, port: device.connectionPort, connected: device.connected, status: device.connected ? '已连接' : '未连接' })),
-  ...Object.entries(devices.microwaves).map(([id, device], index) => ({ key: `microwave:${id}`, name: `微波仪${index + 1}`, port: device.connectionPort, connected: device.connected, status: device.connected ? '已连接' : '未连接' })),
-  ...Object.entries(syringeDevices.value).map(([id, device]) => ({ key: `syringe:${id}`, name: device.name, port: device.connection_port, connected: device.connected, status: !device.configured ? '待配置' : !device.connected ? '未连接' : !device.read_ok ? '状态未知' : device.fault_code ? '故障' : device.busy ? '运行中' : '已连接' })),
-  ...Object.entries(turntableDevices.value).map(([id, device]) => ({ key: `turntable:${id}`, name: device.name, port: device.connection_port, connected: device.connected, status: !device.configured ? '待配置' : !device.connected ? '未连接' : !device.read_ok ? '状态未知' : device.busy ? '运行中' : '已连接' })),
-])
+const controlDeviceEntries = computed(() => {
+  const live = wsConnected.value ? realtimeData.value : null
+  const entry = (key: string, connected: boolean, status: DeviceStatus) => ({ key, connected, status })
+  return [
+    ...Object.entries(valves).map(([id, device]) => entry(`valve:${id}`, device.connected,
+      describeValve(device.connected, live ? device.read_ok : undefined, device.relay_energized))),
+    ...Object.entries(devices.heaters).map(([id, device]) => entry(`heater:${id}`, device.connected,
+      device.disconnectFailed ? { label: '停止未确认', tone: 'danger' } : describeHeater(device.connected, live?.heaters[id]))),
+    ...Object.entries(devices.pumps).map(([id, device]) => entry(`pump:${id}`, device.connected, describePump(device.connected, live?.pumps[id]))),
+    ...Object.entries(devices.microwaves).map(([id, device]) => entry(`microwave:${id}`, device.connected, describeMicrowave(device.connected, microwaveStatus(id)))),
+    ...Object.entries(syringeDevices.value).map(([id, device]) => entry(`syringe:${id}`, device.connected, describeSyringe(device))),
+    ...Object.entries(turntableDevices.value).map(([id, device]) => entry(`turntable:${id}`, device.connected, describeTurntable(device))),
+  ]
+})
 const controlDevices = computed(() => [
   { key: 'heater', name: '加热器' },
   { key: 'pump', name: '蠕动泵' },
@@ -322,7 +340,7 @@ const controlDevices = computed(() => [
 ].map(group => {
   const members = controlDeviceEntries.value.filter(device => device.key.startsWith(group.key + ':'))
   const connectedCount = members.filter(device => device.connected).length
-  const attention = [...new Set(members.map(device => device.status).filter(status => ['待配置', '连接异常', '故障', '状态未知', '运行中'].includes(status)))]
+  const attention = summarizeStatuses(members)
   return { ...group, count: members.length, connectedCount, attention }
 }).filter(group => group.count > 0))
 watch(controlDevices, items => {
@@ -599,6 +617,7 @@ function applyDeviceData(data: any) {
         segments: createMicrowaveSegments(),
       }
     }
+    if (!(info as any).connected || devices.microwaves[id].connectionPort !== (info as any).connection_port) delete microwaveSnapshots[id]
     devices.microwaves[id].connected = (info as any).connected
     if (devices.microwaves[id].connected) devices.microwaves[id].connectionError = null
     devices.microwaves[id].connectionPort = (info as any).connection_port
@@ -669,7 +688,12 @@ onMounted(async () => {
   }
   await refreshMicrowavePrograms()
   if (!confirmations.isActive()) return
-  programTimer = setInterval(() => { if (confirmations.isActive()) void refreshMicrowavePrograms() }, 1000)
+  programTimer = setInterval(() => {
+    for (const [id, sample] of Object.entries(microwaveSnapshots)) {
+      if (sample.expiresAt <= Date.now()) delete microwaveSnapshots[id]
+    }
+    if (confirmations.isActive()) void refreshMicrowavePrograms()
+  }, 1000)
 })
 onUnmounted(() => { connectionBatch.cancel(); cancelPumpStarts(); deviceRequest++; if (programTimer) clearInterval(programTimer) })
 
@@ -1047,7 +1071,13 @@ async function stopPumpAll(pumpId: string) {
 }
 
 function microwaveStatus(id: string): MicrowaveRealtimeData | null {
-  return realtimeData.value?.microwaves?.[id] || microwaveSnapshots[id] || null
+  if (!devices.microwaves[id]?.connected) return null
+  const snapshot = microwaveSnapshots[id]
+  const live = realtimeData.value?.microwaves?.[id]
+  if (!snapshot || snapshot.expiresAt <= Date.now()) return live || null
+  // A failed refresh invalidates a previous idle indication, never an active output or fault.
+  if (snapshot.error && !live?.control_active && !live?.output_active && !live?.fault_code) return snapshot
+  return live || snapshot
 }
 
 function syncMicrowaveSafetyFlags(id: string, status: MicrowaveRealtimeData) {
@@ -1109,7 +1139,7 @@ async function connectMicrowave(id: string) {
       return
     }
     devices.microwaves[id].connected = true
-    ElMessage.success(`微波仪 ${id} 已连接`)
+    ElMessage.info(`微波仪 ${id} 串口已连接，等待读取设备状态`)
     await refreshDevices()
     await readMicrowaveData(id)
   } catch (e: any) {
@@ -1151,15 +1181,20 @@ async function readMicrowaveData(id: string) {
   devices.microwaves[id].refreshing = true
   try {
     const res = await devicesApi.readMicrowaveData(id)
-    microwaveSnapshots[id] = res.data
+    if (res.data.error || res.data.read_ok === false || res.data.success === false) {
+      saveMicrowaveSnapshot(id, { device_id: id, error: res.data.error || 'read_failed' })
+      ElMessage.error(`微波仪 ${id} 状态读取失败，请检查电源开关和通信线`)
+      return
+    }
+    saveMicrowaveSnapshot(id, res.data)
     syncMicrowaveSafetyFlags(id, res.data)
     ElMessage.success(`微波仪 ${id} 状态已刷新`)
   } catch (e: any) {
-    microwaveSnapshots[id] = {
+    saveMicrowaveSnapshot(id, {
       device_id: id,
       connection_port: devices.microwaves[id].connectionPort,
       error: 'read_failed',
-    }
+    })
     ElMessage.error(`读取失败: ${e.response?.data?.detail || e.message}`)
   } finally {
     devices.microwaves[id].refreshing = false

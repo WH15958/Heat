@@ -4,8 +4,8 @@
       <div class="card-header">
         <div class="device-heading"><img :src="deviceArtwork" alt="" /><div><h2>加热器</h2><span>{{ heaterId }} 控制</span></div></div>
         <div class="header-tags">
-          <el-tag :type="heater.disconnectFailed ? 'danger' : heater.connected ? 'success' : 'info'" size="small">
-            {{ heater.disconnectFailed ? '连接异常' : heater.connected ? '已连接' : '未连接' }}
+          <el-tag :type="heater.disconnectFailed ? 'danger' : status.tone" size="small">
+            {{ heater.disconnectFailed ? '停止未确认' : status.label }}
           </el-tag>
         </div>
         <DeviceConnectionControls :device-key="'heater:'+heaterId" :connected="heater.connected" :loading="heater.loading" :connect-disabled="heater.bindingResolved === false" hint="安全停止后断开；失败时可重试" @connect="$emit('connect', heaterId)" @disconnect="$emit('disconnect', heaterId)" />
@@ -13,7 +13,10 @@
     </template>
     <el-alert v-if="heater.connectionError" :title="heater.connectionError" type="error" :closable="false" show-icon class="connection-feedback" />
     <div class="heater-readings"><div><span>当前温度</span><strong>{{ reading ? reading.pv.toFixed(1) + ' ℃' : '—' }}</strong></div><div><span>设定温度读回</span><strong>{{ reading ? reading.sv.toFixed(1) + ' ℃' : '—' }}</strong></div><div><span>输出功率</span><strong>{{ reading ? reading.mv + ' %' : '—' }}</strong></div></div>
-    <p class="reading-note">{{ reading ? '设备实时读回' : '未收到有效实时读数，当前状态未知' }}</p>
+    <p v-if="!heater.connected" class="reading-note">未连接，暂无实时读数。</p>
+    <p v-else-if="!reading" class="reading-note read-warning">未收到有效实时读数，请检查设备和通信。</p>
+    <p v-else class="reading-note">已连接 · 设备实时读回</p>
+    <el-alert v-if="reading?.alarms?.length" :title="`设备报警：${reading.alarms.join('、')}`" type="error" :closable="false" />
     <details class="device-details"><summary>设备详情与通信状态</summary><div class="detail-tags">          <el-tag type="info" size="small">串口 {{ heater.connectionPort || '--' }}</el-tag>
           <el-tag v-if="showBindingLabel" type="info" size="small">{{ heater.bindingLabel }}</el-tag>
           <el-tag :type="bindingTagType" size="small">{{ bindingTagText }}</el-tag>
@@ -45,6 +48,7 @@
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import deviceArtwork from '../assets/theme/heater.webp'
 import { computed } from 'vue'
+import { describeHeater } from '../utils/deviceStatus'
 import type { HeaterRealtimeData } from '../composables/useWebSocket'
 
 const props = defineProps<{
@@ -68,6 +72,7 @@ const props = defineProps<{
   }
 }>()
 
+const status = computed(() => describeHeater(props.heater.connected, props.realtime))
 const reading = computed(() => props.heater.connected && !props.realtime?.error && [props.realtime?.pv, props.realtime?.sv, props.realtime?.mv].every(v => typeof v === 'number' && Number.isFinite(v)) ? props.realtime! : null)
 
 defineEmits<{
@@ -103,6 +108,7 @@ const showBindingLabel = computed(() => props.heater.bindingMode === 'fingerprin
 .heater-readings span { font-size: 12px; color: #526b83; margin-bottom: 8px; }
 .heater-readings strong { font-size: 21px; color: #245483; overflow-wrap: anywhere; }
 .reading-note { font-size: 12px; color: #526b83; }
+.read-warning { color: #995109; }
 .device-details { margin: 16px 0; padding: 12px; background: #f5f8fc; border-radius: 8px; font-size: 13px; }
 .device-details summary { cursor: pointer; }
 .detail-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

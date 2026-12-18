@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as deviceStatus from '../src/utils/deviceStatus'
 import { webcrypto } from 'node:crypto'
 import * as program from '../src/utils/microwaveProgram'
 import * as connection from '../src/composables/connectionBatch'
@@ -33,11 +34,12 @@ function page(storage = new Map<string, string>()) {
     '../api/syringePumps': { syringeApi: {} },
     '../api/turntables': { turntableApi: {} },
     '../composables/connectionBatch': connection,
+    '../utils/deviceStatus': deviceStatus,
     '../composables/pendingConfirmation': confirmations,
     '../api/devices': { devicesApi: api, FLOW_UNITS: [], PUMP_MODES: [], TUBE_MODELS: [] },
     '../utils/microwaveProgram': program,
     '../utils/pumpCalculations': {},
-    '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false) }) },
+    '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false), fresh: vue.ref(false) }) },
     '../composables/demoDevices': { isOfflineDemo: false, createDemoRegistry: () => ({}) },
     'element-plus': {
       ElMessage: { error: (m: string) => errors.push(m), success: () => {}, info: () => {} },

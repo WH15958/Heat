@@ -16,10 +16,23 @@ watch(states, value => emit('devices', value), { deep: true })
 const { data, fresh: connected } = useWebSocket({ enabled: !props.demo })
 function update(state: SyringeState) { states.value[state.device_id] = state }
 defineExpose({ update })
-watch(data, value => { if (value?.syringe_pumps) states.value = value.syringe_pumps })
-watch(connected, value => { if (!value) for (const state of Object.values(states.value)) state.read_ok = false })
+// Keep per-page updates and expiry local; the dashboard shares the original frame.
+watch(data, value => {
+  if (!props.demo && value?.syringe_pumps) states.value = { ...value.syringe_pumps }
+}, { immediate: true })
+watch(connected, value => {
+  if (!value) for (const [id, state] of Object.entries(states.value)) {
+    states.value[id] = { ...state, read_ok: false, read_error: null }
+  }
+})
 onMounted(async () => {
   if (props.demo) return
-  try { states.value = (await syringeApi.list()).data.syringe_pumps ?? {} } catch { ElMessage.error('注射泵列表读取失败') }
+  try {
+    const registered: Record<string, SyringeState> = (await syringeApi.list()).data.syringe_pumps ?? {}
+    // The registry contains cached readings, not a new measurement.
+    for (const [id, state] of Object.entries(registered)) {
+      if (!states.value[id]) states.value[id] = { ...state, read_ok: false, read_error: null }
+    }
+  } catch { ElMessage.error('注射泵列表读取失败') }
 })
 </script>

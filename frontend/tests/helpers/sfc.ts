@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as deviceStatus from '../../src/utils/deviceStatus'
 import * as confirmations from '../../src/composables/pendingConfirmation'
 import * as collection from '../../src/experiment/guidedCollection'
 
@@ -38,6 +39,7 @@ export function view(file: string, overrides: Record<string, any> = {}, globals:
     vue: { ...vue, onMounted: (cb: any) => mounted.push(cb), onUnmounted: (cb: any) => unmounted.push(cb), onBeforeUnmount: (cb: any) => unmounted.push(cb), provide() {} },
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push() {}, replace() {} }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} },
     'element-plus': { ElMessage: notify, ElMessageBox: { confirm: async () => {}, prompt: async () => ({ value: '' }) } },
+    '../utils/deviceStatus': deviceStatus,
     '../composables/pendingConfirmation': confirmations,
     '../experiment/guidedCollection': collection,
     axios: {}, ...overrides,

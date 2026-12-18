@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as deviceStatus from '../src/utils/deviceStatus'
 import * as connection from '../src/composables/connectionBatch'
 import * as program from '../src/utils/microwaveProgram'
 import * as calculations from '../src/utils/pumpCalculations'
@@ -33,6 +34,7 @@ function page() {
     if (operation === 'read') return { data: { connected: true, read_ok: true, device_id: id, pv: 30, material_temperature: 30, channels: Object.fromEntries([1, 2, 3, 4].map(ch => [ch, { read_ok: true }])) } }
     return { data: { success: true } }
   }
+  const notices: string[] = []
   const api: any = { list: () => request('list'), emergencyStop: () => request('emergencyStop') }
   api.startPump = (...args: any[]) => { starts.push(args); return request('start', 'pump1') }
   api.stopPump = () => request('stop', 'pump1')
@@ -46,12 +48,13 @@ function page() {
     '../api/syringePumps': { syringeApi: { connect: (id: string) => request('connect', id), read: (id: string) => request('read', id) } },
     '../api/turntables': { turntableApi: { connect: (id: string) => request('connect', id), read: (id: string) => request('read', id) } },
     '../composables/connectionBatch': connection,
+    '../utils/deviceStatus': deviceStatus,
     '../composables/pendingConfirmation': confirmations,
     '../utils/microwaveProgram': program,
     '../utils/pumpCalculations': calculations,
     '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false), fresh: vue.ref(false) }) },
     '../composables/demoDevices': { isOfflineDemo: false, createDemoRegistry: () => ({}) },
-    'element-plus': { ElMessage: { error() {}, success() {}, info() {} }, ElMessageBox: { confirm: async () => { await behavior.confirm?.() } } },
+    'element-plus': { ElMessage: { error() { notices.push('error') }, success() { notices.push('success') }, info() {} }, ElMessageBox: { confirm: async () => { await behavior.confirm?.() } } },
   }
   const exports = {} as any
   runInNewContext(compiled, { exports, require: (name: string) => {
@@ -64,7 +67,7 @@ function page() {
   state.syringeGroup.value = { update: (item: any) => { state.syringeDevices.value[item.device_id] = item } }
   // Real registry entries always include their ID in syringe status.
   registry.syringe_pumps.syringe_pump1.device_id = 'syringe_pump1'
-  return { state, calls, starts, registry, behavior, unmount: () => unmount.forEach(fn => fn()), dispose: () => scope.stop() }
+  return { state, calls, starts, registry, behavior, notices, unmount: () => unmount.forEach(fn => fn()), dispose: () => scope.stop() }
 }
 
 test('connects all five device types serially in stable order using only connection/read APIs', async () => {
@@ -300,5 +303,74 @@ for (const action of ['stop', 'stopAll', 'leave'] as const) test(`${action} whil
     await pending
     assert.equal(p.starts.length, 0)
     assert.equal(p.state.devices.pumps.pump1.channels[1].starting, false)
+  } finally { p.dispose() }
+})
+
+test('control strip distinguishes setup from device faults and read failures without sending commands', async () => {
+  const p = page()
+  try {
+    const s = p.state
+    s.applyDeviceData(p.registry)
+    s.syringeDevices.value.syringe_pump1 = { connected: true, configured: true, read_ok: true, busy: false, fault_code: 7 }
+    s.devices.microwaves.microwave1.connected = true
+    s.devices.heaters.heater1.connected = true
+    s.devices.pumps.pump1.connected = true
+    s.wsConnected.value = true
+    s.realtimeData.value = {
+      heaters: { heater1: { error: 'read_timeout' } }, microwaves: { microwave1: { error: 'read_failed' } },
+      pumps: { pump1: { channels: { 1: { read_ok: false }, 2: { read_ok: true, running: true } } } },
+    }
+    const label = (key: string) => s.controlDevices.value.find((g: any) => g.key === key).attention[0]?.label
+    assert.equal(label('syringe'), '待初始化')
+    assert.equal(label('microwave'), '读取失败')
+    assert.equal(label('heater'), '读取超时')
+    assert.equal(label('pump'), '部分通道读取失败')
+    s.syringeDevices.value.syringe_pump1.fault_code = 10
+    assert.equal(label('syringe'), '故障')
+    assert.deepEqual(p.calls, [])
+  } finally { p.dispose() }
+})
+
+test('a microwave snapshot cannot restore an old stop confirmation after loss of live data', async () => {
+  const p = page()
+  try {
+    const s = p.state
+    s.applyDeviceData({ microwaves: { microwave1: { connected: true } } })
+    p.behavior['read:microwave1'] = async () => ({ stop_confirmed: true, material_temperature: 20 })
+    await s.readMicrowaveData('microwave1')
+    assert.equal(s.microwaveStatus('microwave1').stop_confirmed, true)
+    s.wsConnected.value = true
+    s.realtimeData.value = { microwaves: { microwave1: { output_active: true } } }
+    await vue.nextTick()
+    assert.equal(s.microwaveStatus('microwave1').output_active, true)
+    s.realtimeData.value = null
+    s.wsConnected.value = false
+    await vue.nextTick()
+    assert.equal(s.microwaveStatus('microwave1'), null)
+    assert.deepEqual(p.calls, ['read:microwave1'])
+  } finally { p.dispose() }
+})
+
+test('an expired manual microwave reading is not a current stop confirmation; errors are never success', async () => {
+  const p = page()
+  try {
+    const s = p.state
+    s.applyDeviceData({ microwaves: { microwave1: { connected: true } } })
+    s.saveMicrowaveSnapshot('microwave1', { stop_confirmed: true, status_confirmed: true })
+    s.microwaveSnapshots.microwave1.expiresAt = Date.now() - 1
+    assert.equal(s.microwaveStatus('microwave1'), null)
+    s.wsConnected.value = true
+    s.realtimeData.value = { microwaves: { microwave1: { stop_confirmed: true, material_temperature: 25 } } }
+    await vue.nextTick()
+    p.behavior['read:microwave1'] = async () => ({ error: 'read_failed', stop_confirmed: true, material_temperature: 25 })
+    await s.readMicrowaveData('microwave1')
+    assert.equal(s.microwaveStatus('microwave1').error, 'read_failed')
+    assert.equal(s.microwaveStatus('microwave1').stop_confirmed, undefined)
+    assert.equal(s.microwaveStatus('microwave1').material_temperature, undefined)
+    assert.deepEqual(p.notices, ['error'])
+    s.realtimeData.value = { microwaves: { microwave1: { output_active: true } } }
+    await vue.nextTick()
+    await s.readMicrowaveData('microwave1')
+    assert.equal(s.microwaveStatus('microwave1').output_active, true, 'a read error cannot hide known output')
   } finally { p.dispose() }
 })

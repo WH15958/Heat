@@ -4,26 +4,29 @@
       <div class="identity">
         <img :src="deviceArtwork" alt="" />
         <strong>{{ state.name }}</strong>
-        <span>MSP1-CX · {{ state.capacity_ml }} mL</span>
-        <el-tag size="small" :type="state.connected ? 'success' : 'info'">{{ state.connected ? '已连接' : state.binding_error === 'unbound' ? '待绑定' : state.configured ? '未连接' : '待配置' }}</el-tag>
+        <span class="model">MSP1-CX · {{ state.capacity_ml }} mL</span>
+        <el-tag size="small" :type="status.tone">{{ status.label }}</el-tag>
       </div>
       <DeviceConnectionControls :device-key="'syringe:'+state.device_id" :connected="state.connected" :loading="pending" :connect-disabled="!state.configured || state.binding_resolved === false" :disconnect-disabled="!!state.owner" @connect="connect" @disconnect="disconnect" />
     </div>
-    <details class="device-details"><summary>设备详情与通信状态</summary><p>串口 {{ state.connection_port || '待配置' }} · 设备 {{ state.device_id }}</p><p>零位与位置：{{ state.read_ok && state.position_trusted ? '可信' : '未确认' }}；体积为理论值。</p></details>
+    <details class="device-details">
+      <summary>设备详情与通信状态</summary>
+      <p>{{ state.connected ? '串口已连接' : '串口未连接' }} · {{ state.connection_port || '待配置' }} · 设备 {{ state.device_id }}</p>
+      <p>零位与位置：{{ readings.trusted ? '可信' : '未确认' }}；体积为理论值。</p>
+      <p v-if="state.connected && state.read_ok && state.fault_code != null">状态码 {{ state.fault_code }} · {{ state.fault_description }}</p>
+    </details>
     <div class="toolbar operation-toolbar">
       <el-button :disabled="!state.connected || pending" @click="refresh">刷新</el-button>
       <el-button type="danger" plain :disabled="!state.connected" @click="send({ action: 'stop' }, true)">停止</el-button>
     </div>
 
-    <el-alert v-if="state.connected && !state.read_ok" :title="state.read_error || '状态未知，控制已禁用'" type="warning" :closable="false" />
-    <el-alert v-else-if="state.fault_code" :title="`${state.fault_code}：${state.fault_description}`" type="error" :closable="false" />
-    <el-alert v-else-if="state.connected && !state.position_trusted && !state.busy" title="位置未确认。检查安装及液路后，在设备准备中初始化。" type="warning" :closable="false" />
+    <el-alert v-if="status.hint && status.hint !== state.action?.error" :title="status.hint" :type="status.tone === 'danger' ? 'error' : status.tone === 'warning' ? 'warning' : 'info'" :closable="false" />
 
     <div class="status-line" aria-live="polite">
-      <div><span>位置</span><strong>{{ state.read_ok ? state.position ?? '运动中' : '未知' }}<small v-if="state.read_ok && state.position != null"> 步</small></strong></div>
-      <div><span>理论筒内体积</span><strong>{{ state.read_ok && state.position_trusted && state.theoretical_volume_ul != null ? `${state.theoretical_volume_ul.toFixed(1)} µL` : '未知' }}</strong></div>
-      <div><span>设备状态</span><strong>{{ !state.read_ok ? '未知' : state.busy ? '运行中' : state.fault_code ? '故障' : '空闲' }}</strong></div>
-      <div><span>当前动作</span><strong>{{ state.read_ok ? syringeResult[state.action?.result || ''] || '无' : '状态未知' }}</strong></div>
+      <div><span>位置读数</span><strong>{{ readings.positionText }}</strong></div>
+      <div><span>理论筒内体积</span><strong>{{ readings.volumeText }}</strong></div>
+      <div><span>串口</span><strong>{{ state.connection_port || '待配置' }}</strong></div>
+      <div><span>当前动作</span><strong>{{ state.connected && state.read_ok ? syringeResult[state.action?.result || ''] || '无' : '状态未知' }}</strong></div>
     </div>
     <div v-if="state.action?.target != null || state.action?.error" class="action-detail">
       <span v-if="state.action?.target != null">目标 {{ state.action.target }} 步</span>
@@ -136,11 +139,14 @@
 import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { describeSyringe, syringeReadings } from '../utils/deviceStatus'
 import { syringeApi, syringeResult, type SyringeState } from '../api/syringePumps'
 import deviceArtwork from '../assets/theme/syringe-pump.webp'
 import { usePendingConfirmation } from '../composables/pendingConfirmation'
 const props = defineProps<{ state: SyringeState; demo?: boolean }>()
 const emit = defineEmits<{ update: [state: SyringeState] }>()
+const status = computed(() => describeSyringe(props.state))
+const readings = computed(() => syringeReadings(props.state))
 const pending = ref(false)
 const confirmations = usePendingConfirmation()
 watch([() => props.state.device_id, () => props.state.connected, () => props.state.connection_port, () => props.state.owner], () => confirmations.cancel(), { flush: 'sync' })
@@ -159,8 +165,8 @@ const validTimeout = computed(() => Number.isFinite(timeout.value) && timeout.va
 const motionInputsValid = computed(() => validTimeout.value && Number.isFinite(speed.value) && speed.value >= 5 && speed.value <= 5000)
 const canAspirate = computed(() => motionInputsValid.value && roundedSteps.value > 0 && props.state.position != null && props.state.position + roundedSteps.value <= fullSteps.value)
 const canDispense = computed(() => motionInputsValid.value && roundedSteps.value > 0 && props.state.position != null && props.state.position - roundedSteps.value >= 0)
-watch([() => props.state.connected, () => props.state.position_trusted], ([connected, trusted]) => {
-  if (connected && !trusted && props.state.busy === false) basicSections.value = ['setup']
+watch([() => props.state.connected, () => props.state.position_trusted, () => props.state.busy], ([connected, trusted, busy]) => {
+  if (connected && !trusted && busy === false && !props.state.owner) basicSections.value = ['setup']
   else if (trusted) basicSections.value = []
 }, { immediate: true })
 const valveOptions = [{ value: 'input', label: '进液口' }, { value: 'output', label: '排液口' }, { value: 'bypass', label: '旁路' }]
@@ -224,7 +230,7 @@ async function loadPrograms() {
 .panel-heading { justify-content: space-between; margin-bottom: 12px; }
 .identity img { width: 66px; height: 52px; object-fit: contain; pointer-events: none; flex-shrink: 0; }
 .identity strong { font-size: 16px; }
-.identity span { color: var(--el-text-color-secondary); font-size: 13px; }
+.identity .model { color: var(--el-text-color-secondary); font-size: 13px; }
 .toolbar { gap: 6px; }
 .operation-toolbar { margin: 0 0 12px; }
 .toolbar :deep(.el-button + .el-button), .advanced-row :deep(.el-button + .el-button) { margin-left: 0; }
@@ -233,7 +239,9 @@ async function loadPrograms() {
 .status-line span, .status-line strong { display: block; overflow-wrap: anywhere; }
 .status-line span { color: var(--el-text-color-secondary); font-size: 12px; }
 .status-line strong { margin-top: 3px; font-size: 16px; font-weight: 600; color: #245483; }
-.status-line small { font-weight: normal; }
+.syringe-panel :deep(.el-alert) { margin-bottom: 10px; }
+.syringe-panel :deep(.el-alert--warning) { color: #854b0d; }
+.syringe-panel :deep(.el-alert--error) { color: #ac322f; }
 .action-detail, .estimate-line { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--el-text-color-secondary); font-size: 12px; }
 .action-detail { margin-top: 8px; }
 .pump-tabs { margin-top: 10px; }

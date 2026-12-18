@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { StatusCount } from './utils/deviceStatus'
+
 const selected = defineModel<string>({ required: true })
 defineProps<{
-  items: { key: string; name: string; count: number; connectedCount: number; attention: string[] }[]
+  items: { key: string; name: string; count: number; connectedCount: number; attention: StatusCount[] }[]
   stale?: boolean
 }>()
 </script>
@@ -13,10 +15,16 @@ defineProps<{
       <span class="device-icon" aria-hidden="true"></span>
       <span class="choice-text">
         <strong>{{ item.name }}</strong>
-        <span class="choice-meta" :class="{ online: !stale && item.connectedCount > 0 }">
-          {{ stale ? `${item.count} 台 · 待采样` : `${item.connectedCount} / ${item.count} 已连接` }}
+        <span class="choice-meta" :class="{ online: !stale && item.connectedCount === item.count && item.attention.every(s => s.tone === 'success') }">
+          <template v-if="stale">{{ item.count }} 台 · 待采样</template>
+          <template v-else-if="item.key.startsWith('microwave') && item.count === 1">{{ item.connectedCount ? '串口已连接' : '未连接' }}</template>
+          <template v-else>{{ item.connectedCount }} / {{ item.count }} 已连接</template>
         </span>
-        <span v-if="item.attention.length" class="attention">{{ item.attention.join('、') }}</span>
+        <template v-if="!stale">
+          <span v-for="status in item.attention" :key="status.label" class="attention" :class="status.tone">
+            {{ item.count > 1 ? `${status.count} 台` : '' }}{{ status.label }}
+          </span>
+        </template>
       </span>
     </button>
   </nav>
@@ -33,7 +41,10 @@ defineProps<{
 .choice-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #566e88; }
 .choice-meta::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #9baabe; }
 .online::before { background: #12a581; }
-.attention { font-size: 12px; color: #995109; }
+.attention { font-size: 12px; font-weight: 600; color: #995109; }
+.attention.danger { color: #b33330; }
+.attention.primary { color: var(--bloom); }
+.attention.success { color: #06765f; }
 @media (max-width: 999px) {
   .device-selector { gap: 7px; }
   .device-choice { padding: 10px 6px; flex-basis: 107px; flex-direction: column; gap: 3px; text-align: center; }
@@ -41,8 +52,13 @@ defineProps<{
   .device-icon { width: 30px; }
 }
 @media (max-width: 767px) {
-  .device-choice { flex-basis: 128px; flex-direction: row; padding: 10px 4px; border-radius: 12px; text-align: left; }
-  .device-icon { width: 26px; }
+  .device-selector { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .device-choice { display: grid; grid-template-columns: auto auto; align-content: center; padding: 8px 3px; border-radius: 12px; }
+  .choice-text { display: contents; }
+  .choice-text strong { font-size: 14px; justify-self: start; }
+  .choice-meta, .attention { grid-column: 1 / -1; justify-self: center; }
+  .device-icon { width: 22px; justify-self: end; }
   .choice-meta { font-size: 11px; gap: 4px; }
+  .attention { font-size: 11px; }
 }
 </style>
