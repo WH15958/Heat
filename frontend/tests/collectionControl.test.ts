@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { view, vue } from './helpers/sfc'
+import { plain, view, vue } from './helpers/sfc'
 
 function panel() {
   const common = { connected: true, read_ok: true, busy: false, stop_confirmed: true,
@@ -157,4 +157,45 @@ test('guided ownership disables manual moves while stop remains available', asyn
   await p.state.stopAll()
   assert.deepEqual(p.calls.map(c=>c[1].action),['stop','stop'])
  } finally {p.dispose()}
+})
+
+test('reset zero acknowledgement is manual, separate from movement and bound to the current device', async () => {
+  const p = panel()
+  try {
+    const platform = Object.assign(p.states.p, { work_state: 0, speed_raw: 0, stop_confirmed: false,
+      platform_zero_token: 'original', platform_zero_confirmed: false })
+    assert.equal(p.state.canConfirmZero.value, true)
+    assert.equal(p.state.canRing.value, false)
+    assert.equal(p.state.canHome.value, false)
+    assert.equal(p.state.canBottle.value, false)
+    assert.match(p.state.blockedReason(p.states.r), /核对/)
+    const pending = p.state.confirmZero(platform)
+    platform.platform_zero_token = 'new'
+    await pending
+    assert.equal(p.calls.length, 0)
+    await p.state.confirmZero(platform)
+    assert.deepEqual(plain(p.calls), [['p', { action: 'confirm_platform_zero', expected_position: 0, platform_zero_token: 'new' }]])
+    assert.equal(p.state.canRing.value, false)
+    Object.assign(platform, { platform_zero_confirmed: true, platform_zero_token: null })
+    assert.equal(p.state.canRing.value, true)
+    assert.equal(p.state.currentBottle.value, 1)
+    assert.equal(p.state.statusLabel(platform), '复位 · 零点已核对')
+    platform.position = 1
+    assert.equal(p.state.canRing.value, false)
+    Object.assign(platform, { position: 0, motion_blocked: true, stop_required: true })
+    assert.equal(p.state.canRing.value, false)
+    assert.equal(p.state.canConfirmZero.value, false)
+    assert.match(p.state.blockedReason(p.states.r), /移动平台停止未确认/)
+  } finally { p.dispose() }
+})
+
+test('a stop cancels a pending platform zero dialog', async () => {
+  const p = panel()
+  try {
+    Object.assign(p.states.p, { work_state: 0, speed_raw: 0, stop_confirmed: false, platform_zero_token: 't' })
+    const dialog = p.state.confirmZero(p.states.p)
+    await p.state.stopAll()
+    await dialog
+    assert.deepEqual(p.calls.map(call => call[1].action), ['stop', 'stop'])
+  } finally { p.dispose() }
 })

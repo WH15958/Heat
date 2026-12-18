@@ -114,7 +114,11 @@ export function describeTurntable(state: Partial<TurntableState>): DeviceStatus 
   const issue = actionIssue(state.action?.result)
   if (issue) return state.read_ok ? issue : { ...issue, connectionPending: true }
   if (!state.read_ok) return state.read_error ? readFailure(state.read_error) : unknown
+  if (state.stop_required) return { label: '停止未确认', tone: 'danger' }
   if (state.motion_blocked) return { label: '运动受限', tone: 'warning' }
+  if (state.collection_axis === 'radial' && state.work_state === 0 && !state.busy) {
+    return { label: state.platform_zero_confirmed ? '复位 · 零点已核对' : '平台复位', tone: 'warning' }
+  }
   return state.busy ? running : online
 }
 

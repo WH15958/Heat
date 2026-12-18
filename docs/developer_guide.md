@@ -40,6 +40,7 @@
 - `select_bottle`：bottle为1–72，expected_position为当前转盘坐标；只允许平台当前标定圈内瓶号，按144000计数/圈独立取整计算目标，正向到达，不累加单瓶取整误差。
 - `return_start`：仅expected_position；两轴状态有效且稳定停止时，按当前位置选择最近的整圈起始坐标，正反向距离相等时选正向（已在起始角度则保持）；使用整数商余数计算，支持负坐标和多圈累计坐标，不要求平台恰好处于圈位，但须在标定行程内。
 - `platform_absolute`：position与expected_position；`platform_relative`：非零steps与expected_position。仅平台可用；相对目标由后端新鲜坐标计算。两者均要求两轴状态有效且稳定停止，目标限定在标定内圈至0，固定速度字段1000。参数为严格整数，拒绝多余字段和陈旧坐标。
+- `confirm_platform_zero`（仅手动）：`expected_position=0` 和本平台当前的 `platform_zero_token`。初始连续三次读回 `work_state=0x00`、速度及位置均为零才产生一次性令牌。提交时在配对锁内强制复读两轴，要求转盘已稳定停止、实验未占用、无待确认动作或停止阻断。不写设备，返回 `platform_zero_confirmed=true`，不设置 `stop_confirmed`。仅在这段初始复位期间允许手动控制将该平台视为就绪；引导式和 YAML 不采用该资格。读失败、状态过期、重连、停止代次变化或离开初始零点使原确认失效。`stop_required=true` 表示仍须通过正常停止验证；人工核对不能解除。
 
 保留stop、转盘负向home及转盘有限move_relative；平台必须使用带expected_position的新高级命令。拒绝原始绝对定位、run和旧瓶位指令。两轴均要求状态0x20、speed_raw=0、连续三次同坐标才确认停止，定位还需目标匹配；平台0x20且速度非零按运动处理。平台普通状态读取最小间隔0.5秒，运动前强制新鲜读取；转盘不使用该缓存，回零命令后立即按底层协议间隔查询一次，降低漏掉短暂回零状态的风险；此限频并非通信故障修复。超时不重放运动，复用监督STOP及未确认阻断，停止会使配对轴排队请求失效。普通`claim`拒绝旧单圈/YAML占用，引导式使用内部成对占用；未新增YAML动作。
 

@@ -1,6 +1,7 @@
 """Shared collection axes; cross-ring sequencing lives in guided orchestration."""
 import logging
 import time
+from uuid import uuid4
 
 from src.experiment.collection_layout import bottle_location
 from src.protocols.turntable import STATUS_QUERY_GAP_SECONDS
@@ -17,6 +18,43 @@ class CollectionAxisController(TurntableController):
         self.peer = None
         self._last_query = float("-inf")
         super().__init__(config, device)
+        self._startup_reset = config.collection_axis == "radial"
+        self._clear_zero_check()
+
+    def connect(self, owner=None):
+        with self.lock:
+            if not self.device.is_connected():
+                self._clear_zero_check()
+            return super().connect(owner)
+
+    def _clear_zero_check(self):
+        self._zero_reads = 0
+        self._zero_at = None
+        self._zero_generation = self.generation
+        self._zero_token = None
+        self._zero_confirmed = False
+
+    def _observe_startup_zero(self, status):
+        # Only an uninterrupted initial reset can qualify. Never infer a STOP
+        # from a reset frame, even when the operator verifies the working zero.
+        if not self._startup_reset:
+            return
+        if (status["work_state"] != 0 or status["speed_raw"] != 0 or status["position"] != 0
+                or self.action or self._requires_stop or self._stability_pending):
+            self._startup_reset = False
+            self._clear_zero_check()
+            return
+        now = time.monotonic()
+        if self._zero_generation != self.generation or (self._zero_at is not None and now - self._zero_at > 6):
+            self._clear_zero_check()
+        if self.stopping or self.owner is not None:
+            self._clear_zero_check()
+            return
+        if self._zero_at is None or now - self._zero_at >= 0.08:
+            self._zero_at = now
+            self._zero_reads += 1
+            if self._zero_reads == self.stable_reads:
+                self._zero_token = uuid4().hex
 
     def claim(self, owner):
         raise RuntimeError("四圈接样仅允许引导式成对占用，不支持旧单圈/YAML占用")
@@ -74,6 +112,7 @@ class CollectionAxisController(TurntableController):
             status["busy"] = status.get("work_state") not in (0, 0x20) or status.get("speed_raw") != 0
             status["state_name"] = "positioning" if status["busy"] else status["state_name"]
             self.device.snapshot.update(status)
+            self._observe_startup_zero(status)
         super()._observe(status)
         if (self._is_stopped(status) and self._stable_count >= self.stable_reads
                 and not self._requires_stop and not (self.action and self.action["result"] in PENDING)):
@@ -84,7 +123,8 @@ class CollectionAxisController(TurntableController):
             if (self.config.collection_axis == "radial" and not force
                     and time.monotonic() - self._last_query < 0.5):
                 return self.summary()
-            super().read()
+            if not super().read().get("read_ok"):
+                self._clear_zero_check()
             self._last_query = time.monotonic()
             return self.summary()
 
@@ -150,11 +190,20 @@ class CollectionAxisController(TurntableController):
 
     def begin_stop(self):
         super().begin_stop()
+        self._startup_reset = False
         if self.peer is not None:
             self.peer.invalidate_pending()
 
     def summary(self):
-        state = super().summary()
+        with self.lock:
+            state = super().summary()
+            valid = (self._startup_reset and self._zero_generation == self.generation
+                     and not self.action and not state["motion_blocked"] and not state["experiment_owned"]
+                     and state["connected"] and state["read_ok"] and self._zero_at is not None
+                     and time.monotonic() - self._zero_at <= 6)
+            state.update(stop_required=self._requires_stop,
+                         platform_zero_token=self._zero_token if valid else None,
+                         platform_zero_confirmed=valid and self._zero_confirmed)
         state.update(collection_axis=self.config.collection_axis,
                      collection_peer=self.config.collection_peer,
                      position_tolerance=self.position_tolerance,
@@ -166,12 +215,13 @@ class CollectionAxisController(TurntableController):
     def _ready(self, axis, *, reset_allowed=False, owner=None):
         state = axis.read(force=True)
         axis.require_idle()
+        axis._check_owner(owner)
         if (not state["connected"] or not state["read_ok"] or state["speed_raw"] != 0
                 or state["busy"] is not False or state["motion_blocked"]):
             raise RuntimeError("接样两轴须连接、状态有效且停止")
-        if not state["stop_confirmed"] and not (reset_allowed and state["work_state"] == 0):
+        if not (state["stop_confirmed"] or (owner is None and state["platform_zero_confirmed"])
+                or (reset_allowed and state["work_state"] == 0)):
             raise RuntimeError("等待连续三次稳定停止读回，再操作")
-        axis._check_owner(owner)
         return state
 
     def command(self, request, expected_generation=None, owner=None):
@@ -191,8 +241,8 @@ class CollectionAxisController(TurntableController):
             if self.peer is None:
                 raise RuntimeError("接样配对轴未注册")
             peer_generation = self.peer.generation
-            peer_state = self._ready(self.peer, reset_allowed=owner is None, owner=owner)
-            state = self._ready(self, reset_allowed=req.action == "home", owner=owner)
+            peer_state = self._ready(self.peer, owner=owner)
+            state = self._ready(self, reset_allowed=req.action in ("home", "confirm_platform_zero"), owner=owner)
             if self.generation != generation or self.stopping or self.peer.stopping or self.peer.generation != peer_generation:
                 raise RuntimeError("停止请求已取消待执行操作")
             radial = self.config.collection_axis == "radial"
@@ -200,6 +250,14 @@ class CollectionAxisController(TurntableController):
             if isinstance(req, CollectionCommand):
                 if req.expected_position != state["position"]:
                     raise RuntimeError("坐标已变化，请刷新")
+                if req.action == "confirm_platform_zero":
+                    if (not radial or req.expected_position != 0 or not state["platform_zero_token"]
+                            or req.platform_zero_token != state["platform_zero_token"]):
+                        raise RuntimeError("外圈零点确认已失效，请重新核对设备和位置")
+                    self._zero_token = None
+                    self._zero_confirmed = True
+                    logger.info("Collection %s manual outer zero confirmed in startup reset", self.config.device_id)
+                    return {"action": req.action, "result": "confirmed"}
                 if req.action in ("select_ring", "platform_absolute", "platform_relative"):
                     if not radial:
                         raise ValueError("仅移动平台支持圈位及平台定位")

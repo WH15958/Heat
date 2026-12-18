@@ -43,6 +43,127 @@ def pair(clock, monkeypatch):
     return rotation, radial
 
 
+@pytest.fixture
+def startup(pair, clock):
+    r, old = pair
+    p = CollectionAxisController(old.config, Platform())
+    p.lock, p.peer, r.peer = r.lock, r, p
+    p.device.work_state = 0
+    for n in range(3):
+        clock.advance(.6)
+        state = p.read(force=True)
+        assert not state['stop_confirmed']
+        if n < 2:
+            assert not state.get('platform_zero_token')
+    return r, p
+
+
+def confirm_zero(p):
+    return dict(action='confirm_platform_zero', expected_position=0,
+                platform_zero_token=p.summary()['platform_zero_token'])
+
+
+def test_platform_reset_needs_explicit_manual_confirmation(startup, clock):
+    r, p = startup
+    move = dict(action='select_ring', ring=2, expected_position=0)
+    with pytest.raises(RuntimeError):
+        p.command(move)
+    with pytest.raises(RuntimeError):
+        r.command(dict(action='select_bottle', bottle=2, expected_position=0))
+    confirm = confirm_zero(p)
+    assert confirm['platform_zero_token']
+    p.command(confirm)
+    state = p.summary()
+    assert state['platform_zero_confirmed'] and not state['stop_confirmed']
+    assert not state['platform_zero_token'] and not p.device.commands and not r.device.commands
+    with pytest.raises(RuntimeError):
+        p.command(confirm)
+    p.command(move)
+    assert len(p.device.commands) == 1 and p.device.commands[0]['position'] == -147246
+    assert not p.summary()['platform_zero_confirmed']
+    settle(p, clock, -147246)
+    assert p.summary()['stop_confirmed']
+
+
+def test_reset_after_normal_operation_not_startup(pair, clock):
+    r, p = pair
+    p.device.work_state = 0
+    for _ in range(4):
+        clock.advance(.6)
+        assert not p.read(force=True).get('platform_zero_token')
+    with pytest.raises(RuntimeError):
+        r.command(dict(action='select_bottle', bottle=2, expected_position=0))
+    assert not r.device.commands
+
+
+@pytest.mark.parametrize('failure', ['position', 'speed', 'read', 'stop', 'peer', 'owner', 'token', 'reconnect', 'expired', 'peer_stop'])
+def test_platform_reset_refuses_stale_or_unsafe_confirmation(startup, clock, failure):
+    r, p = startup
+    confirm = confirm_zero(p)
+    if failure == 'position':
+        p.device.position = -1
+    elif failure == 'speed':
+        p.device.speed = 1
+    elif failure == 'read':
+        p.device.reads.append(TimeoutError('offline'))
+    elif failure == 'stop':
+        p.device.stop_ok = False
+        assert not p.stop()
+    elif failure == 'peer':
+        r.device.work_state = 1
+    elif failure == 'owner':
+        r.claim_guided_pair(object())
+    elif failure == 'token':
+        confirm['platform_zero_token'] = 'stale'
+    elif failure == 'expired':
+        clock.advance(6.1)
+    elif failure == 'peer_stop':
+        r.begin_stop(); r.end_stop()
+    elif failure == 'reconnect':
+        p.device.connected = False
+        p.read(force=True)
+        p.device.connected = True
+        for _ in range(3):
+            clock.advance(.6); p.read(force=True)
+    with pytest.raises(RuntimeError):
+        p.command(confirm)
+    assert not p.summary()['platform_zero_confirmed']
+    assert not r.device.commands
+    assert all(command['action'] == 'stop' for command in p.device.commands)
+    if failure == 'stop':
+        assert p.summary()['motion_blocked'] and p.summary()['stop_required']
+        assert not p.summary()['platform_zero_token']
+
+
+@pytest.mark.parametrize('event', ['stop', 'reset_during_motion', 'offline', 'expired', 'guided'])
+def test_manual_zero_never_substitutes_for_stop_or_automation(startup, clock, event):
+    r, p = startup
+    p.command(confirm_zero(p))
+    move = dict(action='select_ring', ring=2, expected_position=0)
+    if event == 'stop':
+        p.device.stop_ok = False
+        assert not p.stop()
+    elif event == 'reset_during_motion':
+        p.command(move)
+        p.device.work_state = 0
+        assert p.read(force=True)['stop_required']
+    elif event == 'offline':
+        p.device.reads.append(TimeoutError('offline'))
+        p.read(force=True)
+    elif event == 'expired':
+        clock.advance(6.1)
+    else:
+        owner = object()
+        r.claim_guided_pair(owner)
+        with pytest.raises(RuntimeError):
+            p.command(move, owner=owner)
+    writes = len(p.device.commands)
+    with pytest.raises(RuntimeError):
+        p.command(move)
+    assert len(p.device.commands) == writes
+    assert not p.summary()['platform_zero_confirmed'] and not p.summary()['stop_confirmed']
+
+
 def settle(c, clock, position):
     c.device.position = position
     c.device.work_state = 0x20
@@ -303,7 +424,8 @@ def test_global_stop_reaches_both_even_if_first_fails(pair):
     assert p.stop_confirmed and not r.stop_confirmed
 
 
-def test_manual_api_and_experiment_guard(pair, monkeypatch, tmp_path):
+@pytest.mark.parametrize('axes', ['pair', 'startup'])
+def test_manual_api_and_experiment_guard(axes, request, monkeypatch, tmp_path):
     import asyncio
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -318,8 +440,16 @@ def test_manual_api_and_experiment_guard(pair, monkeypatch, tmp_path):
     monkeypatch.setattr('src.experiment.guided.BATCH_DIR', tmp_path / 'guided')
     monkeypatch.setattr('src.experiment.microwave_program.PROGRAM_DIR', tmp_path / 'micro')
     app = FastAPI(); app.include_router(turntables.router, prefix='/api')
-    dm = DeviceManager(); r, p = pair; dm.turntables = {'r': r, 'p': p}; app.state.device_manager = dm
+    dm = DeviceManager(); r, p = request.getfixturevalue(axes); dm.turntables = {'r': r, 'p': p}; app.state.device_manager = dm
     with TestClient(app) as client:
+        if axes == 'startup':
+            url = '/api/turntable/p/command'
+            body = confirm_zero(p)
+            assert client.post(url, json={**body, 'ring': 1}).status_code == 422
+            confirmed = client.post(url, json=body)
+            assert confirmed.status_code == 200 and confirmed.json()['state']['platform_zero_confirmed']
+            assert not confirmed.json()['state']['stop_confirmed'] and not p.device.commands
+            assert client.post(url, json=body).status_code == 409
         response = client.post('/api/turntable/r/command', json=dict(action='select_bottle', bottle=2, expected_position=0))
         assert response.status_code == 200
         assert response.json()['result']['result'] == 'accepted'

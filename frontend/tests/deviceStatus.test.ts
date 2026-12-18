@@ -189,3 +189,10 @@ test('a missing relay state is not a verified route and a blocked axis is not si
   assert.equal(describeTurntable(axis).label, '运动受限')
   assert.equal(describeTurntable({ ...axis, action: { action: 'stop', result: 'stop_unconfirmed' } }).tone, 'danger')
 })
+
+test('platform startup reset and an unresolved stop are distinct', () => {
+  const axis = { connected: true, read_ok: true, collection_axis: 'radial' as const, work_state: 0, busy: false }
+  assert.equal(describeTurntable(axis).label, '平台复位')
+  assert.equal(describeTurntable({ ...axis, platform_zero_confirmed: true }).label, '复位 · 零点已核对')
+  assert.equal(describeTurntable({ ...axis, motion_blocked: true, stop_required: true }).label, '停止未确认')
+})
