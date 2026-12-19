@@ -15,7 +15,7 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
 .heat-shell .nav-item { font-size:15px; padding:14px; gap:11px; font-weight:500; }
 .heat-shell .nav-item:hover, .heat-shell .experiment-subnav a.active { background:var(--wash); color:var(--bloom); border-color:transparent; }
 .heat-shell .nav-item.active { background:linear-gradient(106deg,var(--bloom),var(--accent)); border-color:transparent; box-shadow:0 6px 14px color-mix(in srgb,var(--bloom) 18%,transparent); color:white; font-weight:600; }
-#rail-dock { margin-top:auto; }
+.nav-spacer { margin-top:auto; }
 .heat-shell .app-main { margin-left:var(--rail); padding:22px clamp(18px,2.1vw,40px) 0; }
 .bloom-tools,.bloom-open,.bloom-panel label { display:flex; align-items:center; gap:8px; }
 .bloom-tools { padding-top:14px; border-top:1px solid var(--edge); }
@@ -63,12 +63,9 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
 .heat-shell .dashboard .stale-note { color:#863708; background:#fff0d6; border-left:4px solid #b96119; padding:12px; }
 .heat-shell .workspace-footer { color:#365574; }
 /* Keep dark backgrounds behind light navigation labels only. */
-:root[data-light="1"] { --rail-ink:#e6f2ff; --pet-blend:normal; }
-@media (prefers-color-scheme:dark) { :root[data-light="2"] { --rail-ink:#e6f2ff; --pet-blend:normal; } }
+:root[data-light="1"] { --rail-ink:#e6f2ff; }
+@media (prefers-color-scheme:dark) { :root[data-light="2"] { --rail-ink:#e6f2ff; } }
 .heat-shell :is(.brand span,.nav-caption,.nav-item:not(.active):not(:hover),.experiment-subnav a:not(.active):not(:hover)) { color:var(--rail-ink,#395a79); }
-@media (min-width:768px) {
-  #rail-dock:not(:empty) { flex:1 0 70px; container:rail-dock / size; }
-}
 @media (min-width:768px) and (max-height:760px) {
   .heat-shell .app-sidebar { padding-block:14px 10px; }
   .brand { padding-bottom:14px; }
@@ -88,7 +85,7 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
   .heat-shell { --rail:0px; --topbar:58px; }
   .heat-shell .app-sidebar { position:sticky; height:var(--topbar); width:100%; flex-direction:row; align-items:center; padding:0 12px; gap:10px; overflow:visible; border-bottom:1px solid var(--edge); }
   .app-sidebar .brand { padding:0; margin-right:auto; }
-  .brand span, #rail-dock, .app-sidebar nav, .bloom-panel .dock-pref { display:none; }
+  .brand span, .nav-spacer, .app-sidebar nav { display:none; }
   .brand img { width:86px; height:40px; }
   .bloom-tools { border:none; padding:0; }
   .bloom-tools > .bloom-open, .mobile-menu { padding:8px 10px; min-height:36px; font-size:13px; }
@@ -115,6 +112,7 @@ body::before { background:linear-gradient(156deg,var(--mist),color-mix(in srgb,v
 :is([data-lane="D"],[data-instrument="heater4"],[data-instrument="syringe_pump4"]) { --lane:var(--heater4); }
 .heat-shell .control-panel :is(.connection-bar,.axis-card,.turntable-panel,.syringe-panel,.collection-overview) { background:white; border:1px solid var(--edge); border-radius:14px; }
 .heat-shell .control-panel .connection-bar { padding:10px 16px; }
+.heat-shell .control-panel .connection-actions { position:relative; z-index:100; }
 .heat-shell .control-panel .heater-card .el-card__header { background:linear-gradient(110deg,color-mix(in srgb,var(--lane,var(--bloom)) 6%,white),white); padding-block:12px; }
 .heat-shell .control-panel .heater-card h2 { color:#263e59; }
 .heat-shell .control-panel .heater-card .header-tags { flex:0 1 auto; }
