@@ -140,7 +140,7 @@ Vue 前端
 
 ### 前端主题维护
 
-Bloom 的外观设置在 `frontend/src/BloomSettings.vue`，浏览器本地键为 `heat.bloom.v1`。`BloomCompanion.vue` 使用本地精灵图 `xiaowen-whale.png` 和 `xiaowen-chibi.png`，通过 Vue Teleport 在侧栏和页眉间切换。只接收页面路径、造型与停靠偏好，不订阅设备数据或调用控制接口。系统减少动态效果时仅通过用户操作切换表情。
+Bloom 的外观和行为设置在 `frontend/src/BloomSettings.vue`，浏览器本地键为 `heat.bloom.v1`。`BloomCompanion.vue` 通过 Vue Teleport 将全身精灵桌宠固定在视口层，位置由用户拖拽或自主漫游状态维护，不再在侧栏和页眉之间切换。`xiaowenMotion.ts` 只处理屏幕几何、目标选择、障碍避让、直线路径和短段绕行；保护区仅从已渲染的连接操作、告警、危险按钮和弹窗读取几何位置，不读取设备状态、不发送控制请求。桌宠的工作状态联动也只读取页面已经渲染的 `data-bloom`、`data-monitor` 和告警元素：升温/运行/暂停/完成对应气泡或庆祝姿势，异常对应提醒姿势，不能据此替代设备状态判断。`xiaowen-lab.png` 是补充的实验室主题透明精灵图，动作库通过 `cels`、`clips` 和 `routines` 统一调度。桌宠只接收偏好、页面路径和安全布局信息，不订阅设备数据或调用控制接口。系统减少动态效果时停用自主活动，并把手动动作降为单姿势。
 
 `styles/bloom.css` 通过页面路径、仪表盘的 `data-monitor` 和引导页的 `data-bloom` 选择本地插画。`batchArtwork` 复用已有状态和完成判定，不发起设备请求。夜间配色仅用于导航，仪表和告警保持原配色。
 

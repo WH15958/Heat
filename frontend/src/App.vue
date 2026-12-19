@@ -4,14 +4,16 @@ import { useRoute } from 'vue-router'
 import './styles/theme.css'
 import logo from './assets/theme/logo.webp'
 import './styles/bloom.css'
+import { defaults } from './utils/xiaowen'
 import BloomSettings from './BloomSettings.vue'
 import cat from './assets/theme/sleeping-cat.webp'
 import BloomCompanion from './BloomCompanion.vue'
 import { isOfflineDemo, previewLink } from './previewMode'
 
 const companion = ref(true)
-const bannerDock = ref(false)
-const outfit = ref(3)
+const preferences = ref({ ...defaults })
+const recall = ref(0)
+const settingsOpen = ref(false)
 
 const route = useRoute()
 const menuOpen = ref(false)
@@ -61,9 +63,9 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
           </RouterLink>
         </template>
       </nav>
-      <div id="rail-dock"></div>
+      <div class="nav-spacer"></div>
       <div class="bloom-tools">
-        <BloomSettings v-model="companion" v-model:banner-dock="bannerDock" v-model:outfit="outfit" />
+        <BloomSettings v-model="companion" v-model:preferences="preferences" v-model:open="settingsOpen" @recall="recall++" />
       </div>
     </aside>
     <main id="main-content" class="app-main" :class="{ 'control-main': route.path === '/control', 'dashboard-main': route.path === '/' }" tabindex="-1">
@@ -76,7 +78,7 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
           </div>
         </div>
         <span v-if="companion" class="bloom-art" aria-hidden="true"></span>
-        <BloomCompanion v-if="companion" v-model:banner-dock="bannerDock" :outfit="outfit" :page="route.path" />
+        <BloomCompanion v-if="companion" v-model:preferences="preferences" :recall="recall" :paused="settingsOpen || menuOpen" :page="route.path" />
       </header>
       <router-view />
       <div class="workspace-footer"><span>HEAT · 实验控制平台</span><img :src="cat" alt="" /></div>
@@ -95,7 +97,7 @@ watch(() => route.path, () => { menuOpen.value = false; if (route.path.startsWit
 @media (max-width: 900px) and (max-height: 620px) {
   .control-main { height: auto; overflow: visible; }
   .control-main :deep(.control-panel) { overflow: visible; }
-  .control-main :deep(.connection-bar) { position: sticky; top: var(--topbar); z-index: 10; }
+  .control-main :deep(.connection-bar) { position: sticky; top: var(--topbar); z-index: 100; }
 }
 .experiment-toggle { box-sizing: border-box; width: 100%; background: transparent; font-family: inherit; font-size: inherit; text-align: left; cursor: pointer; padding-right: 10px; gap: 10px; }
 .experiment-label { white-space: nowrap; flex-shrink: 0; }
