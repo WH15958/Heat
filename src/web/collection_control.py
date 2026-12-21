@@ -102,6 +102,17 @@ class CollectionAxisController(TurntableController):
     def _target_reached(self, position, target):
         return abs(position - target) <= self.position_tolerance
 
+    @staticmethod
+    def _check_platform_limit(state, target):
+        """Reject only motion further into a field-tested active limit."""
+        if state.get("position") is None or target is None or target == state["position"]:
+            return
+        inputs = state.get("inputs") or {}
+        if target > state["position"] and inputs.get("positive_limit") is True:
+            raise RuntimeError("移动平台外侧正限位已触发，禁止继续向外移动")
+        if target < state["position"] and inputs.get("negative_limit") is True:
+            raise RuntimeError("移动平台内侧负限位已触发，禁止继续向内移动")
+
     def _ring_index(self, position):
         return next((i for i, target in enumerate(self.config.ring_positions)
                      if self._target_reached(position, target)), -1)
@@ -123,8 +134,16 @@ class CollectionAxisController(TurntableController):
             if (self.config.collection_axis == "radial" and not force
                     and time.monotonic() - self._last_query < 0.5):
                 return self.summary()
-            if not super().read().get("read_ok"):
+            state = super().read()
+            if not state["read_ok"]:
                 self._clear_zero_check()
+            # An independent status reader may see a peer fault before the
+            # sequence polls again. Later good reads must not erase that fault.
+            if (self.owner is not None and self.peer is not None and self.peer.owner is self.owner
+                    and self.peer.action and self.peer.action["result"] in ("accepted", "running")
+                    and (not state["read_ok"] or not state["stop_confirmed"] or state["motion_blocked"])):
+                error = state.get("read_error") or f"{self.config.device_id} 非运动轴停止状态改变"
+                self.peer._fail(error)
             self._last_query = time.monotonic()
             return self.summary()
 
@@ -194,6 +213,26 @@ class CollectionAxisController(TurntableController):
         if self.peer is not None:
             self.peer.invalidate_pending()
 
+    def stop_pair(self, *, disconnect=False):
+        if self.peer is None:
+            raise RuntimeError("接样配对轴未注册")
+        axes = (self, self.peer)
+        if not disconnect:
+            return self._stop_axes(axes)
+        with self.lock:
+            results = self._stop_axes(axes)
+            if all(results.values()):
+                for axis in axes:
+                    if axis.owner is not None:
+                        results[axis.config.device_id] = False
+                        continue
+                    try:
+                        axis._release_connection()
+                    except Exception:
+                        logger.exception("Collection disconnect failed: %s", axis.config.device_id)
+                        results[axis.config.device_id] = False
+            return results
+
     def summary(self):
         with self.lock:
             state = super().summary()
@@ -206,6 +245,7 @@ class CollectionAxisController(TurntableController):
                          platform_zero_confirmed=valid and self._zero_confirmed)
         state.update(collection_axis=self.config.collection_axis,
                      collection_peer=self.config.collection_peer,
+                     paired_stop_supported=self.peer is not None,
                      position_tolerance=self.position_tolerance,
                      ring_counts=self.config.ring_counts,
                      ring_positions=self.config.ring_positions,
@@ -309,12 +349,16 @@ class CollectionAxisController(TurntableController):
                 motion = req
             else:
                 raise ValueError("接样设备仅支持圈位、圈内选瓶、有限微调和转盘回零")
+            if radial and motion and motion.get("action") == "move_absolute":
+                self._check_platform_limit(state, motion.get("position"))
             if self.peer.stopping or self.peer.generation != peer_generation:
                 raise RuntimeError("配对轴停止请求已取消待执行运动")
-            result = super().command(motion, generation, owner)
+            result = super().command(motion, generation, owner, checked_state=state)
             if req.action == "home":
                 # Capture short homing near the sensor before the supervisor's
                 # next tick. The synchronous protocol enforces query spacing.
-                self.read(force=True)
-                return dict(self.summary()["action"])
+                action = self.read(force=True)["action"]
+                if action["result"] == "unknown":
+                    raise OSError(action["error"] + "；回零结果未知，请确认停止，勿重复发送回零")
+                return dict(action)
             return result

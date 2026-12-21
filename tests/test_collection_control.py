@@ -335,6 +335,28 @@ def test_ring_move_allowed_at_nonzero_angle(pair, clock):
     assert r.device.position == 5143
 
 
+@pytest.mark.parametrize(("input_name", "target", "message"), [
+    ("positive_limit", 0, "正限位"),
+    ("negative_limit", -1000, "负限位"),
+])
+def test_platform_limit_blocks_motion_only_toward_active_limit(pair, clock, input_name, target, message):
+    r, p = pair
+    p.device.position = -500
+    settle(p, clock, -500)
+    original_read = p.device.read_status
+
+    def read_with_limit():
+        state = original_read()
+        state["inputs"][input_name] = True
+        p.device.snapshot = state
+        return state
+
+    p.device.read_status = read_with_limit
+    with pytest.raises(RuntimeError, match=message):
+        p.command({"action": "platform_absolute", "position": target, "expected_position": -500})
+    assert not p.device.commands
+
+
 def test_unsafe_and_legacy_commands_rejected(pair):
     r, p = pair
     for req in [dict(action='home', direction='negative', speed=1000),
@@ -422,6 +444,76 @@ def test_global_stop_reaches_both_even_if_first_fails(pair):
     assert r.device.commands[-1]['action'] == 'stop'
     assert p.device.commands[-1]['action'] == 'stop'
     assert p.stop_confirmed and not r.stop_confirmed
+
+
+@pytest.mark.parametrize('mode', ['emergency', 'cleanup', 'disconnect'])
+def test_system_stop_sends_both_before_readback(pair, mode):
+    from src.web.device_manager import DeviceManager
+    r, p = pair
+    dm = DeviceManager()
+    dm.turntables = {'r': r, 'p': p}
+    read = r.device.read_status
+    observed = []
+    def confirm():
+        observed.append(len(p.device.commands))
+        return read()
+    r.device.read_status = confirm
+    if mode == 'emergency':
+        dm.emergency_stop_all()
+    else:
+        assert dm.cleanup(disconnect=mode == 'disconnect')
+    assert observed[0] == 1
+    for axis in pair:
+        assert axis.device.commands == [{'action': 'stop'}]
+        assert axis.device.connected is (mode != 'disconnect')
+
+
+def test_reset_on_final_position_read_prevents_motion(pair, clock):
+    r, _ = pair
+    settle(r, clock, 5143)
+    r.device.reads.extend([(5143, 32), (0, 0)])
+    with pytest.raises(RuntimeError):
+        r.command(dict(action='select_bottle', bottle=3, expected_position=5143))
+    assert not r.device.commands
+
+
+@pytest.mark.parametrize('case', ['home', 'paired', 'write_failure', 'false_return', 'invalid'])
+def test_collection_api_faults_and_paired_stop(pair, case, monkeypatch):
+    import asyncio
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.web.api import experiments, turntables
+    from src.web.device_manager import DeviceManager
+    monkeypatch.setattr(experiments, '_source_lock', asyncio.Lock())
+    monkeypatch.setattr(experiments, '_engines', {})
+    app = FastAPI()
+    app.include_router(turntables.router, prefix='/api')
+    dm = app.state.device_manager = DeviceManager()
+    r, p = pair
+    dm.turntables = {'r': r, 'p': p}
+    url = '/api/turntable/r/command'
+    with TestClient(app) as client:
+        if case == 'home':
+            r.device.reads.extend([(0, 32), (0, 32), TimeoutError('no reply')])
+            response = client.post(url, json=dict(action='home', direction='negative', speed=1000))
+            assert response.status_code == 503 and 'no reply' in response.json()['detail']
+            assert r.summary()['stop_required'] and r.action['result'] == 'unknown'
+            assert len(r.device.commands) == 1
+        elif case == 'invalid':
+            response = client.post(url + '?paired_stop=true', json=dict(action='home', direction='negative', speed=1000))
+            assert response.status_code == 422 and not r.device.commands and not p.device.commands
+        else:
+            if case == 'write_failure':
+                r.device.write_error = OSError('offline')
+            elif case == 'false_return':
+                def rejected(request):
+                    r.device.commands.append(request.model_dump(exclude_unset=True))
+                    return False
+                r.device.send_command = rejected
+            response = client.post(url + '?paired_stop=true', json=dict(action='stop'))
+            assert response.status_code == (200 if case == 'paired' else 503)
+            assert r.device.commands == p.device.commands == [{'action': 'stop'}]
+            assert p.stop_confirmed and r.stop_confirmed == (case == 'paired')
 
 
 @pytest.mark.parametrize('axes', ['pair', 'startup'])

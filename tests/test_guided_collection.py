@@ -212,6 +212,101 @@ def test_stop_failure_retains_both_owners(rig):
     asyncio.run(run())
 
 
+def test_both_stops_sent_before_first_confirmation(rig):
+    async def run():
+        _, r, p, c, writes, *_ = rig
+        await established(rig, 1)
+        p.command(dict(action='select_ring', ring=2, expected_position=0), owner=c.owner)
+        observed = []
+        def offline():
+            observed.append(list(writes))
+            raise TimeoutError('rotation offline')
+        r.device.read_status = offline
+        assert not await c.stop()
+        assert observed[0][-2:] == [('turntable1', 'stop', None), ('collection_platform1', 'stop', None)]
+        assert p.stop_confirmed and not r.stop_confirmed and not await c.release()
+    asyncio.run(run())
+
+
+def test_verify_rejects_stop_during_second_read(rig):
+    async def run():
+        _, r, p, c, writes, *_ = rig
+        await established(rig, 2)
+        read = p.device.read_status
+        def interrupted():
+            r.begin_stop()
+            r.end_stop()
+            return read()
+        p.device.read_status = interrupted
+        with pytest.raises(RuntimeError, match='停止'):
+            await c.verify(2)
+        assert c.current_bottle is None and c.needs_stop and not writes
+    asyncio.run(run())
+
+
+def test_peer_retry_failure_survives_background_refresh(rig):
+    async def run():
+        _, r, p, c, writes, *_ = rig
+        await established(rig, 28)
+        def refresh(state):
+            if p.action and p.action['result'] == 'running' and not p.action.get('status_retry'):
+                r.device.reads.extend([TimeoutError('lost'), TimeoutError('lost again')])
+                assert not r.read()['read_ok']
+                for _ in range(3):
+                    r.read()
+        c._changed = refresh
+        with pytest.raises(RuntimeError):
+            await c.next(29)
+        assert p.action['status_retry']['result'] == 'failed'
+        assert p.action['result'] != 'completed' and c.current_bottle is None
+        assert [w[1] for w in writes] == ['move_absolute', 'move_absolute', 'stop', 'stop']
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('event', ['deadline', 'stop', 'bad_read', 'pump_read'])
+def test_pending_collection_check_does_not_hold_pump_stop(rig, event):
+    from threading import Event
+    from src.experiment.parser import parse_experiment_data
+
+    async def run():
+        dm, r, p, c, *_ = rig
+        await established(rig, 1)
+        request = spec(product_drain_seconds=5 if event == 'stop' else .1)
+        batch = guided.GuidedBatch(dm, request)
+        batch.turntable = c
+        batch.record.update(current_group=1, groups=[{}])
+        step = next(s for s in parse_experiment_data(batch.recipes[0])['steps'] if s.id == 'collect_product')
+        stop_sent = Event()
+        observed = []
+        read, stop, pump_read = p.device.read_status, dm.stop_pump_channel, dm.read_pump_status
+        def slow_read():
+            if '4' in dm.flow_channels and event != 'pump_read':
+                if event == 'stop':
+                    batch.request_stop()
+                observed.append(stop_sent.wait(1))
+                if event == 'bad_read':
+                    raise OSError('lost platform')
+            return read()
+        def slow_pump_read(did):
+            status = pump_read(did)
+            observed.append(stop_sent.wait(1))
+            return status
+        def stop_channel(*args):
+            result = stop(*args)
+            stop_sent.set()
+            return result
+        p.device.read_status, dm.stop_pump_channel = slow_read, stop_channel
+        if event == 'pump_read':
+            dm.read_pump_status = slow_pump_read
+        batch.executor.set_stop_checker(lambda: batch.stopping)
+        success = await batch.executor.execute(step)
+        assert observed == [True]
+        assert dm.calls.count(('pump_stop', 4)) == 1
+        assert success is (event in ('deadline', 'pump_read'))
+        assert batch.record['groups'][0]['collection_status'] == ('collected' if success else 'possibly_partial')
+    asyncio.run(run())
+
+
 def test_no_wrap_and_dual_axis_verification(rig):
     async def run():
         _, r, p, c, writes, *_ = rig

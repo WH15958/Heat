@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.devices.turntable_commands import TurntableCommand
-from src.protocols.turntable import STATUS_FRAME, TurntableProtocol
+from src.protocols.turntable import PLATFORM_INPUT_BITS, STATUS_FRAME, TurntableProtocol
 
 
 class Wire:
@@ -298,6 +298,15 @@ def test_fragmented_status_big_endian_and_active_low_inputs(state, name, busy):
                                  "negative_limit": False, "input4": True}
     assert result["work_state"] == state and result["busy"] is busy
     assert result["state_name"] == name
+
+
+def test_platform_input_mapping_uses_field_tested_active_high_limit_bits():
+    wire = Wire(bytes.fromhex("00 00 00 00 00 00 18 20"))
+    result = TurntableProtocol(wire, .01, input_bits=PLATFORM_INPUT_BITS,
+                               inputs_active_low=False).read_status()
+    assert result["input_raw"] == 0x18
+    assert result["inputs"] == {"positive_limit": True, "home": None,
+                                 "negative_limit": True, "input4": False}
 
 
 @pytest.mark.parametrize("reply", [b"", bytes(7), bytes(9), bytes(7) + b"\x02"])

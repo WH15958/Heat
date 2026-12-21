@@ -16,7 +16,12 @@ WORK_STATES = {
     0x08: ("homing", True),
     0x20: ("stopped", False),
 }
+# CL-01A uses active-low status bits.  YX-HA02C assigns its physical input
+# terminals one bit later in the status byte, and the two field-tested platform
+# limits are active-high.  Keep these maps separate because the same framing is
+# shared by both controllers.
 INPUT_BITS = {"positive_limit": 2, "home": 3, "negative_limit": 4, "input4": 5}
+PLATFORM_INPUT_BITS = {"positive_limit": 3, "home": None, "negative_limit": 4, "input4": 5}
 STATUS_FRAME = bytes.fromhex("55 aa 0c 00 00 00 00 00 00 c3")
 # Initial host-side processing gap, pending lab verification; not a manual value.
 STATUS_QUERY_GAP_SECONDS = 0.1
@@ -28,9 +33,11 @@ class UnexpectedStatusBytes(IOError):
 
 
 class TurntableProtocol:
-    def __init__(self, serial_handle, timeout=1.0):
+    def __init__(self, serial_handle, timeout=1.0, *, input_bits=None, inputs_active_low=True):
         self.serial = serial_handle
         self.timeout = timeout
+        self.input_bits = INPUT_BITS if input_bits is None else input_bits
+        self.inputs_active_low = inputs_active_low
         self._last_command = None
         self._last_command_at = None
         self._next_query_at = 0.0
@@ -129,7 +136,7 @@ class TurntableProtocol:
                                getattr(self.serial, "port", None), trailing, len(extra), extra.hex(" "),
                                trailing > len(extra))
                 raise UnexpectedStatusBytes("Unexpected trailing CL-01A status bytes")
-            status = self.decode_status(bytes(reply))
+            status = self.decode_status(bytes(reply), self.input_bits, self.inputs_active_low)
             self._log_status(logging.INFO if self._first_status_after_command else logging.DEBUG,
                              "received", reply, started, queried_at, trailing)
             return status
@@ -142,7 +149,7 @@ class TurntableProtocol:
             self._next_query_at = time.monotonic() + STATUS_QUERY_GAP_SECONDS
 
     @staticmethod
-    def decode_status(reply):
+    def decode_status(reply, input_bits=INPUT_BITS, inputs_active_low=True):
         if len(reply) != 8:
             raise IOError("CL-01A status must contain exactly eight bytes")
         work_state = reply[7]
@@ -150,11 +157,18 @@ class TurntableProtocol:
             raise IOError(f"Undefined CL-01A work state: 0x{work_state:02x}")
         state_name, busy = WORK_STATES[work_state]
         input_raw = reply[6]
+        inputs = {}
+        for name, bit in input_bits.items():
+            if bit is None:
+                inputs[name] = None
+            else:
+                active = bool(input_raw & (1 << bit))
+                inputs[name] = not active if inputs_active_low else active
         return {
             "position": int.from_bytes(reply[:4], "big", signed=True),
             "speed_raw": int.from_bytes(reply[4:6], "big"),
             "input_raw": input_raw,
-            "inputs": {name: not bool(input_raw & (1 << bit)) for name, bit in INPUT_BITS.items()},
+            "inputs": inputs,
             "work_state": work_state,
             "state_name": state_name,
             "busy": busy,

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import serial
 
 from src.devices.turntable_commands import TurntableCommand
-from src.protocols.turntable import INPUT_BITS, TurntableProtocol, UnexpectedStatusBytes
+from src.protocols.turntable import INPUT_BITS, PLATFORM_INPUT_BITS, TurntableProtocol, UnexpectedStatusBytes
 from src.utils.logger import get_logger
 from src.utils.serial_manager import get_serial_manager
 
@@ -21,6 +21,8 @@ class TurntableDevice:
         self._connect_failed = False
         self.connection_error = None
         self.last_command_error = None
+        self.input_bits = PLATFORM_INPUT_BITS if getattr(config, "collection_axis", "legacy") == "radial" else INPUT_BITS
+        self.inputs_active_low = getattr(config, "collection_axis", "legacy") != "radial"
         self.snapshot = self.unknown()
 
     def is_connected(self):
@@ -63,7 +65,9 @@ class TurntableDevice:
             self._handle_registered = True
             phase = "open"
             self.handle.open()
-            self.protocol = TurntableProtocol(self.handle, connection.timeout)
+            self.protocol = TurntableProtocol(self.handle, connection.timeout,
+                                              input_bits=self.input_bits,
+                                              inputs_active_low=self.inputs_active_low)
             phase = "status"
             self.protocol.prepare_connection()
             try:

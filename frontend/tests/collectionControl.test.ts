@@ -56,6 +56,24 @@ test('system stop reaches both axes even when one request fails', async () => {
   } finally { p.dispose() }
 })
 
+test('paired stop sends one request and leaves individual STOP scoped to one axis', async () => {
+  const p = panel()
+  try {
+    Object.assign(p.states.r, { paired_stop_supported: true, collection_peer: 'p' })
+    Object.assign(p.states.p, { paired_stop_supported: true, collection_peer: 'r' })
+    p.api.command = async (id, body, paired?: boolean) => {
+      p.calls.push([id, body.action, paired])
+      return { data: { state: p.states.r, peer_state: p.states.p } }
+    }
+    await p.state.stopAll()
+    assert.deepEqual(p.calls, [['r', 'stop', true]])
+    await p.state.send(p.states.p, { action: 'stop' })
+    assert.deepEqual(p.calls[1], ['p', 'stop', false])
+    assert.equal(p.state.pending.value, 0)
+    assert.equal(p.state.stopping.value, false)
+  } finally { p.dispose() }
+})
+
 test('read-back coordinates enable selection without home or manual confirmation', async () => {
   const p = panel()
   try {

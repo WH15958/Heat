@@ -913,6 +913,21 @@ class DeviceManager:
         finally:
             self._end_global_stop()
 
+    def _stop_collection_pairs(self, *, disconnect=False):
+        results = {}
+        for controller in self.turntables.values():
+            if controller.config.collection_axis != "rotation":
+                continue
+            peer = controller.peer
+            if peer is None or not controller.device.is_connected() or not peer.device.is_connected():
+                continue
+            try:
+                results.update(controller.stop_pair(disconnect=disconnect))
+            except Exception:
+                logger.exception("Collection stop failed: %s", controller.config.device_id)
+                results[controller.config.device_id] = results[peer.config.device_id] = False
+        return results
+
     def _emergency_stop_all_devices(self) -> bool:
         """Issue the device-specific emergency stop commands."""
         logger.warning("EMERGENCY STOP ALL DEVICES")
@@ -920,6 +935,7 @@ class DeviceManager:
         attempted = False
         report = []
         registered = bool(self._heaters or self._pumps or self._microwaves or self.syringe_pumps or self.valves or self.turntables)
+        paired = self._stop_collection_pairs()
         for device_id, controller in self.turntables.items():
             if not controller.device.is_connected():
                 success = False
@@ -927,7 +943,7 @@ class DeviceManager:
                 continue
             attempted = True
             try:
-                result = controller.stop()
+                result = paired[device_id] if device_id in paired else controller.stop()
             except Exception:
                 logger.exception("Turntable emergency stop failed: %s", device_id)
                 result = False
@@ -1885,7 +1901,11 @@ class DeviceManager:
     def _cleanup_devices(self, *, disconnect: bool = True) -> bool:
         """Stop every registered device and release connections when requested."""
         success = True
-        for controller in self.turntables.values():
+        paired = self._stop_collection_pairs(disconnect=disconnect)
+        for device_id, controller in self.turntables.items():
+            if device_id in paired:
+                success = paired[device_id] and success
+                continue
             try:
                 if disconnect:
                     # The controller distinguishes an unopened connection from

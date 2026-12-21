@@ -157,7 +157,7 @@ async function confirmZero(a: TurntableState) {
     () => !!canConfirmZero.value && radial.value?.device_id === id && radial.value.platform_zero_token === token)
   if (ok) await send(a, { action: 'confirm_platform_zero', expected_position: 0, platform_zero_token: token })
 }
-async function send(a: TurntableState, body: TurntableCommand) {
+async function send(a: TurntableState, body: TurntableCommand, pairedStop = false) {
   if (props.demo) return
   if (body.action === 'stop') confirmation.cancel()
   else {
@@ -169,10 +169,31 @@ async function send(a: TurntableState, body: TurntableCommand) {
       : ['select_ring', 'platform_absolute', 'platform_relative'].includes(body.action) ? !canRing.value
       : !canJog(a)) return
   }
-  pending.value++; try { const result = (await turntableApi.command(a.device_id, body)).data; if (result.state) emit('update', result.state); if (result.result?.result === 'failed') ElMessage.error(result.result.error || '动作失败') } catch (e) { failure(e); await refresh(a) } finally { pending.value-- } }
+  pending.value++
+  try {
+    const result = (await turntableApi.command(a.device_id, body, pairedStop)).data
+    if (result.state) emit('update', result.state)
+    if (result.peer_state) emit('update', result.peer_state)
+    if (result.result?.result === 'failed') ElMessage.error(result.result.error || '动作失败')
+  } catch (e) {
+    failure(e)
+    if (pairedStop) await Promise.all(axes.value.map(refresh))
+    else await refresh(a)
+  } finally { pending.value-- }
+}
 async function stopAll() {
   if (props.demo) return
-  stopping.value = true; try { await Promise.all(axes.value.filter(a => a.connected).map(a => send(a, { action: 'stop' }))) } finally { stopping.value = false } }
+  stopping.value = true
+  try {
+    const r = rotation.value, p = radial.value
+    if (axes.value.length === 2 && r?.paired_stop_supported && p && r.collection_peer === p.device_id
+        && p.collection_peer === r.device_id && r.connected && p.connected) {
+      await send(r, { action: 'stop' }, true)
+    } else {
+      await Promise.all(axes.value.filter(a => a.connected).map(a => send(a, { action: 'stop' })))
+    }
+  } finally { stopping.value = false }
+}
 </script>
 
 <style scoped>

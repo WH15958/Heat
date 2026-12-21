@@ -3,6 +3,7 @@ import axios from 'axios'
 export interface TurntableState {
   collection_axis?: "legacy" | "rotation" | "radial"
   collection_peer?: string
+  paired_stop_supported?: boolean
   ring_counts?: number[]
   ring_positions?: number[]
   position_tolerance?: number
@@ -71,7 +72,8 @@ export const turntableApi = {
   connect: (id: string) => axios.post(`/api/turntable/${id}/connect`),
   disconnect: (id: string) => axios.post(`/api/turntable/${id}/disconnect`),
   read: (id: string) => axios.get<TurntableState>(`/api/turntable/${id}/status`),
-  command: (id: string, body: TurntableCommand) => axios.post(`/api/turntable/${id}/command`, body),
+  command: (id: string, body: TurntableCommand, pairedStop = false) =>
+    axios.post(`/api/turntable/${id}/command${pairedStop ? '?paired_stop=true' : ''}`, body),
 }
 
 export const turntableResult: Record<string, string> = {

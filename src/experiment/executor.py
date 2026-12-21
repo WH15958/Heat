@@ -1,4 +1,5 @@
 import asyncio
+from asyncio import wait
 import math
 import time
 
@@ -653,6 +654,29 @@ class StepExecutor:
         self.activity.wait_type = "flow_duration"
         success = False
         stopped = False
+        observation = None
+        closing = False
+
+        async def check_flow():
+            try:
+                if not await self.check_flow_interlock(device_id, channel):
+                    return False
+                if closing or self._should_stop() or time.monotonic() >= deadline:
+                    return True
+                status = await asyncio.to_thread(self._dm.read_pump_status, device_id)
+                data = status.get("channels", {}).get(str(channel), {})
+                self.activity.device(device_id, data)
+                self.last_device_result = data
+                if (data.get("read_ok") is not True or data.get("running") is not True
+                        or data.get("run_status") != "START"):
+                    self._last_error = "流量排液状态读取失败或设备提前停止"
+                    return False
+                return True
+            except Exception as exc:
+                self.activity.device(device_id, {"read_ok": False})
+                self._last_error = "流量排液状态读取失败：" + str(exc)
+                return False
+
         try:
             while True:
                 if self._should_stop():
@@ -663,22 +687,20 @@ class StepExecutor:
                     success = True
                     break
                 if now >= next_read:
-                    if not await self.check_flow_interlock(device_id, channel):
-                        break
-                    status = await asyncio.to_thread(self._dm.read_pump_status, device_id)
-                    data = status.get("channels", {}).get(str(channel), {})
-                    self.activity.device(device_id, data)
-                    self.last_device_result = data
-                    if (data.get("read_ok") is not True or data.get("running") is not True
-                            or data.get("run_status") != "START"):
-                        self._last_error = "流量排液状态读取失败或设备提前停止"
+                    # Keep supervising STOP during serial reads. Join the
+                    # pending observation before advancing to the next step.
+                    if observation is None:
+                        observation = asyncio.create_task(check_flow())
+                    await wait((observation,), timeout=min(0.05, deadline - now))
+                    if not observation.done():
+                        continue
+                    checked, observation = observation, None
+                    if not checked.result():
                         break
                     next_read = time.monotonic() + 1
                 await asyncio.sleep(max(0, min(0.05, deadline - time.monotonic())))
-        except Exception as exc:
-            self.activity.device(device_id, {"read_ok": False})
-            self._last_error = "流量排液状态读取失败：" + str(exc)
         finally:
+            closing = True
             self.activity.state = "stopping"
             try:
                 stopped = await asyncio.to_thread(self._dm.stop_pump_channel, device_id, channel)
@@ -689,7 +711,9 @@ class StepExecutor:
             if stopped:
                 self._active_pumps.discard(key)
                 self._pump_repeat_counts.pop(key, None)
-            else:
+            if observation is not None:
+                success = await observation and success
+            if not stopped:
                 self._last_error = (self._last_error or "流量排液") + "；停止未确认"
             self.last_device_result = dict(device_id=device_id, channel=channel,
                 read_ok=bool(stopped), running=False if stopped else None, stop_confirmed=bool(stopped))

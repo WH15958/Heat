@@ -65,9 +65,12 @@ class GuidedCollection(TurntableSequence):
         with self.control.lock:
             self._check_claimed()
             self._check_running()
-            states = [axis.read(force=True) for axis in (self.control, self.platform)]
-            for axis, state in zip((self.control, self.platform), states):
+            states = []
+            for axis in (self.control, self.platform):
+                state = axis.read(force=True)
+                self._check_running()
                 self._check_read(state)
+                states.append(state)
                 if stable:
                     reset = allow_reset and axis is self.control and state["work_state"] == 0
                     if (state["busy"] is not False or state["speed_raw"] != 0
@@ -99,6 +102,7 @@ class GuidedCollection(TurntableSequence):
         location = bottle_location(self.control.config, expected_bottle)
         try:
             states = await self._call(self._read_pair)
+            self._check_running()
             rotation, platform = states
             if (self.current_bottle != expected_bottle
                     or rotation["position"] % self.control.config.counts_per_revolution != location["rotation_offset"]
@@ -203,14 +207,13 @@ class GuidedCollection(TurntableSequence):
         if not self.claimed:
             return True
         async with self._stop_lock:
-            success = True
-            for axis in (self.control, self.platform):
-                try:
-                    stopped = await self._call(axis.stop)
-                    success = stopped is True and success
-                except Exception as exc:
-                    self.last_error = str(exc)
-                    success = False
+            self.needs_stop = True
+            try:
+                results = await self._call(self.control.stop_pair)
+                success = all(results[axis.config.device_id] is True for axis in (self.control, self.platform))
+            except Exception as exc:
+                self.last_error = str(exc)
+                success = False
             self.needs_stop = not success
             self._publish(self._summary([self.control.summary(), self.platform.summary()]))
             return success

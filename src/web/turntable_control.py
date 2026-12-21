@@ -338,7 +338,7 @@ class TurntableController:
                     self._fail(str(exc))
             return self.summary()
 
-    def command(self, request, expected_generation=None, owner=None):
+    def command(self, request, expected_generation=None, owner=None, *, checked_state=None):
         req = parse_turntable_command(request)
         if isinstance(req, CollectionCommand):
             raise ValueError("此设备不支持四圈接样指令")
@@ -363,9 +363,12 @@ class TurntableController:
                 raise RuntimeError("请先核验厂家工具的位移编码，再启用定位")
             if req.action in ("home", "home_bottle") and not self.config.home_enabled:
                 raise RuntimeError("原点传感器及回零条件尚未确认")
-            status = self.read()
+            status = self.read() if checked_state is None else self.read(force=True)
             if not status["read_ok"] or status["busy"] is not False or status["motion_blocked"]:
                 raise RuntimeError("转盘状态未知或正在运动")
+            if checked_state is not None and any(status.get(key) != checked_state.get(key)
+                    for key in ("position", "work_state", "stop_confirmed", "platform_zero_confirmed")):
+                raise RuntimeError("接样轴坐标或停止状态已变化，取消定位")
             motion = req
             bottle_fields = {}
             if isinstance(req, BottleCommand):
@@ -415,7 +418,8 @@ class TurntableController:
             self._block("存在未完成运动")
             try:
                 check_generation()
-                self.device.send_command(motion)
+                if self.device.send_command(motion) is False:
+                    raise OSError("运动指令写入失败")
             except Exception as exc:
                 self._fail(str(exc))
                 raise
@@ -437,60 +441,84 @@ class TurntableController:
             self.generation += 1
 
     def stop(self):
-        self.begin_stop()
+        return self._stop_axes((self,))[self.config.device_id]
+
+    def _stop_axes(self, axes):
+        # A collection pair shares one lock. Send both STOPs before any
+        # potentially blocking confirmation, even if the first write fails.
+        results = {axis.config.device_id: False for axis in axes}
+        for axis in axes:
+            axis.begin_stop()
         try:
             with self.lock:
-                self._invalidate_bottle()
-                if not self.device.is_connected():
-                    self.device.snapshot = self.device.unknown("转盘未连接，无法确认停止")
-                    self._fail("转盘未连接，停止未确认")
-                    return False
-                self._requires_stop = True
-                self.stop_confirmed = self.homed = False
-                self._block("停止待确认")
-                try:
-                    self.device.send_command(TurntableCommand(action="stop"))
-                    deadline = time.monotonic() + 3
-                    previous = None
-                    stable = 0
-                    while time.monotonic() < deadline:
-                        try:
-                            status = self.device.read_status()
-                        except OSError as exc:
-                            # Retry only observation, never the STOP write. Invalid
-                            # reads break the consecutive stable-position evidence.
-                            previous = None
-                            stable = 0
-                            self.device.snapshot = self.device.unknown(str(exc))
-                            logger.warning("Turntable %s stop confirmation read failed: %s",
-                                           self.config.device_id, exc)
-                            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-                            continue
-                        if time.monotonic() >= deadline:
-                            break
-                        stable = stable + 1 if self._is_stopped(status) and previous == status["position"] else 1 if self._is_stopped(status) else 0
-                        if stable >= self.stable_reads:
-                            self.stop_confirmed = True
-                            self._requires_stop = False
-                            self._stability_pending = False
-                            self._stable_position = status["position"]
-                            self._stable_count, self._stable_at = self.stable_reads, time.monotonic()
-                            with self.gate:
-                                self._read_at = time.monotonic()
-                            if self.action and self.action["result"] in PENDING:
-                                self.action["result"] = "stopped"
-                            self._block(None)
-                            logger.info("Turntable %s stop confirmed at %s", self.config.device_id, status["position"])
-                            return True
-                        previous = status["position"] if self._is_stopped(status) else None
-                        time.sleep(0.1)
-                except Exception as exc:
-                    self.device.snapshot = self.device.unknown(str(exc))
-                    logger.warning("Turntable %s stop failed: %s", self.config.device_id, exc)
-                self._fail("停止未确认")
-                return False
+                sent = []
+                for axis in axes:
+                    axis._invalidate_bottle()
+                    if not axis.device.is_connected():
+                        axis.device.snapshot = axis.device.unknown("转盘未连接，无法确认停止")
+                        axis._fail("转盘未连接，停止未确认")
+                        continue
+                    axis._requires_stop = True
+                    axis.stop_confirmed = axis.homed = False
+                    axis._block("停止待确认")
+                    try:
+                        if axis.device.send_command(TurntableCommand(action="stop")) is False:
+                            raise OSError("停止指令写入失败")
+                        sent.append(axis)
+                    except Exception as exc:
+                        axis._stop_failed(exc)
+                for axis in sent:
+                    try:
+                        results[axis.config.device_id] = axis._confirm_stop()
+                    except Exception as exc:
+                        axis._stop_failed(exc)
+                return results
         finally:
-            self.end_stop()
+            for axis in axes:
+                axis.end_stop()
+
+    def _stop_failed(self, exc):
+        self.device.snapshot = self.device.unknown(str(exc))
+        logger.warning("Turntable %s stop failed: %s", self.config.device_id, exc)
+        self._fail("停止未确认")
+
+    def _confirm_stop(self):
+        deadline = time.monotonic() + 3
+        previous = None
+        stable = 0
+        while time.monotonic() < deadline:
+            try:
+                status = self.device.read_status()
+            except OSError as exc:
+                # Retry only observation, never the STOP write. Invalid
+                # reads break the consecutive stable-position evidence.
+                previous = None
+                stable = 0
+                self.device.snapshot = self.device.unknown(str(exc))
+                logger.warning("Turntable %s stop confirmation read failed: %s",
+                               self.config.device_id, exc)
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                continue
+            if time.monotonic() >= deadline:
+                break
+            stable = stable + 1 if self._is_stopped(status) and previous == status["position"] else 1 if self._is_stopped(status) else 0
+            if stable >= self.stable_reads:
+                self.stop_confirmed = True
+                self._requires_stop = False
+                self._stability_pending = False
+                self._stable_position = status["position"]
+                self._stable_count, self._stable_at = self.stable_reads, time.monotonic()
+                with self.gate:
+                    self._read_at = time.monotonic()
+                if self.action and self.action["result"] in PENDING:
+                    self.action["result"] = "stopped"
+                self._block(None)
+                logger.info("Turntable %s stop confirmed at %s", self.config.device_id, status["position"])
+                return True
+            previous = status["position"] if self._is_stopped(status) else None
+            time.sleep(0.1)
+        self._fail("停止未确认")
+        return False
 
     def enforce_timeout(self):
         with self.lock:
@@ -533,15 +561,18 @@ class TurntableController:
                     raise OSError("停止未确认，保留连接")
                 if self._requires_stop:
                     raise RuntimeError("停止结果未确认，不能清除连接状态")
-                if not self.device.disconnect():
-                    raise OSError("串口释放失败，保留状态供重试")
-                self.homed = self.stop_confirmed = False
-                self._stability_pending = False
-                self._invalidate_bottle()
-                with self.gate:
-                    self._read_at = None
-                self._reset_stability()
-                self._block(None)
+                self._release_connection()
                 return self.summary()
         finally:
             self.end_stop()
+
+    def _release_connection(self):
+        if not self.device.disconnect():
+            raise OSError("串口释放失败，保留状态供重试")
+        self.homed = self.stop_confirmed = False
+        self._stability_pending = False
+        self._invalidate_bottle()
+        with self.gate:
+            self._read_at = None
+        self._reset_stability()
+        self._block(None)

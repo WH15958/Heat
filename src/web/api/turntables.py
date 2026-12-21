@@ -65,8 +65,18 @@ async def status(device_id: str, request: Request):
 
 
 @router.post("/{device_id}/command")
-async def command(device_id: str, body: TurntableCommand | BottleCommand | CollectionCommand, request: Request):
+async def command(device_id: str, body: TurntableCommand | BottleCommand | CollectionCommand, request: Request,
+                  paired_stop: bool = False):
     c = controller(request, device_id)
+    if paired_stop:
+        if body.action != "stop" or getattr(c, "peer", None) is None:
+            raise HTTPException(422, "双轴停止仅适用于接样系统的停止请求")
+        results = await call(c.stop_pair)
+        failed = [did for did, confirmed in results.items() if not confirmed]
+        if failed:
+            raise HTTPException(503, "停止未确认，保留连接：" + "、".join(failed))
+        return {"success": True, "result": {"action": "stop", "result": "stopped"},
+                "state": await call(c.summary), "peer_state": await call(c.peer.summary)}
     result = await call(request.app.state.device_manager.turntable_command,
                         device_id, body.model_dump(exclude_unset=True),
                         getattr(request.state, "turntable_generation", None))
