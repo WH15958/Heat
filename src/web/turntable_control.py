@@ -51,6 +51,9 @@ class TurntableController:
         self._stable_count = 0
         self._stable_at = None
         self._read_at = None
+        self._reset_idle = False
+        self._reset_invalidated = False
+        self._reset_stop_confirmed = False
         self._stability_pending = False
         self._state_session = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         self._state_revision = 0
@@ -143,6 +146,8 @@ class TurntableController:
                 self.require_idle()
                 if (not is_startup_reset(checked)
                         or checked.get("position") != state.get("position")):
+                    self._reset_idle = False
+                    self._reset_invalidated = True
                     raise RuntimeError("转盘首次复位状态或坐标不稳定，不能自动回零")
                 logger.info("Turntable %s startup reset stable: ready for guided home, position=%s; "
                             "STOP and bottle position remain unconfirmed",
@@ -220,6 +225,7 @@ class TurntableController:
             if not self.binding or not self.binding.binding_resolved:
                 raise ValueError("串口待配置或指纹未唯一匹配")
             self.homed = self.stop_confirmed = False
+            self._reset_idle = self._reset_invalidated = self._reset_stop_confirmed = False
             self._invalidate_bottle()
             self._block("连接状态待确认")
             try:
@@ -237,6 +243,7 @@ class TurntableController:
 
     def _fail(self, reason):
         self.homed = self.stop_confirmed = False
+        self._reset_stop_confirmed = False
         self._invalidate_bottle()
         self._requires_stop = True
         self._block(reason)
@@ -255,16 +262,28 @@ class TurntableController:
             self._invalidate_bottle()
         if state == 0:
             self.homed = False
-        if self._is_stopped(status):
+            if (not self._reset_invalidated and self.action is None and not self._requires_stop and not self._stability_pending
+                    and not self.stopping and status.get("speed_raw") == 0 and status.get("busy") is False):
+                self._reset_idle = True
+        elif state != 0x20:
+            self._reset_invalidated = True
+            self._reset_idle = False
+            self._reset_stop_confirmed = False
+        reset_stop = (state == 0 and self._reset_stop_confirmed and self._reset_idle
+                      and status.get("speed_raw") == 0 and status.get("busy") is False
+                      and (self.action is None or self.action["result"] not in PENDING)
+                      and not self._requires_stop and not self._stability_pending)
+        if self._is_stopped(status) or reset_stop:
             if position != self._stable_position:
                 if self.stop_confirmed:
                     self._stability_pending = True
                     self.stop_confirmed = self.homed = False
+                    self._reset_stop_confirmed = False
                 self._stable_position, self._stable_count, self._stable_at = position, 1, now
             elif self._stable_at is not None and now - self._stable_at >= 0.08:
                 self._stable_count += 1
                 self._stable_at = now
-        else:
+        elif not reset_stop:
             self._reset_stability()
             self.stop_confirmed = False
         action = self.action
@@ -273,7 +292,30 @@ class TurntableController:
             if now >= action["deadline"] and motion_action != "run":
                 self._fail("动作超时")
             elif state == 0:
-                self._fail("控制器复位，运动结果未知")
+                no_motion_reset = (action.get("started_from_reset")
+                                   and motion_action == "move_absolute"
+                                   and self.config.collection_axis != "radial"
+                                   and not action.get("saw_running")
+                                   and not action.get("saw_homing")
+                                   and position == action.get("target")
+                                   and status.get("speed_raw") == 0
+                                   and status.get("busy") is False)
+                if no_motion_reset:
+                    action["result"] = "completed"
+                    action.update(actual_position=position, position_error=0,
+                                  completion_note="控制器保持复位，目标已在当前位置，未观察到运动")
+                    self.stop_confirmed = True
+                    self._reset_idle = True
+                    self._reset_stop_confirmed = True
+                    self._requires_stop = False
+                    self._stable_position = position
+                    self._stable_count = self.stable_reads
+                    self._stable_at = now
+                    self._block(None)
+                    logger.info("Turntable %s accepted stationary reset target at %s: %s",
+                                self.config.device_id, position, action)
+                else:
+                    self._fail("控制器复位，运动结果未知")
             elif status["busy"]:
                 action["result"] = "running"
                 if state == 0x04:
@@ -291,6 +333,7 @@ class TurntableController:
                     action["result"] = "completed"
                     action.update(actual_position=position, position_error=position - action["target"])
                     self.stop_confirmed = True
+                    self._reset_stop_confirmed = False
                     self.homed = self.homed or motion_action == "home"
                     if action["action"] in ("home_bottle", "next_bottle"):
                         self._bottle_position = position
@@ -320,6 +363,7 @@ class TurntableController:
                 self.device.snapshot = self.device.unknown(
                     getattr(self.device, "connection_error", None) or "转盘未连接")
                 self.homed = self.stop_confirmed = False
+                self._reset_idle = self._reset_invalidated = self._reset_stop_confirmed = False
                 self._reset_stability()
                 if self._read_at is not None:
                     self._block("连接丢失，状态待确认")
@@ -333,6 +377,7 @@ class TurntableController:
                 self.device.snapshot = self.device.unknown(str(exc))
                 self._reset_stability()
                 self.homed = self.stop_confirmed = False
+                self._reset_idle = self._reset_invalidated = self._reset_stop_confirmed = False
                 self._block("状态读取失败")
                 if self.action and self.action["result"] in PENDING:
                     self._fail(str(exc))
@@ -409,9 +454,15 @@ class TurntableController:
                            "action": req.action, "result": "accepted", "target": target,
                            "motion_action": motion.action, **bottle_fields,
                            "requested_speed": motion.speed, "duration_seconds": duration,
-                           "deadline": time.monotonic() + duration}
+                           "deadline": time.monotonic() + duration,
+                           "started_from_reset": (status.get("work_state") == 0
+                                                  and status.get("position") == target
+                                                  and status.get("speed_raw") == 0
+                                                  and status.get("busy") is False)}
             self._invalidate_bottle()
             self.stop_confirmed = False
+            self._reset_idle = self._reset_stop_confirmed = False
+            self._reset_invalidated = True
             if motion.action == "home":
                 self.homed = False
             self._reset_stability()
@@ -452,14 +503,20 @@ class TurntableController:
         try:
             with self.lock:
                 sent = []
+                reset_stop_allowed = {}
                 for axis in axes:
                     axis._invalidate_bottle()
                     if not axis.device.is_connected():
                         axis.device.snapshot = axis.device.unknown("转盘未连接，无法确认停止")
                         axis._fail("转盘未连接，停止未确认")
                         continue
+                    reset_stop_allowed[axis] = (axis.config.collection_axis != "radial"
+                                                and axis._reset_idle and axis.action is None
+                                                and axis._read_at is not None
+                                                and time.monotonic() - axis._read_at <= 6)
                     axis._requires_stop = True
                     axis.stop_confirmed = axis.homed = False
+                    axis._reset_stop_confirmed = False
                     axis._block("停止待确认")
                     try:
                         if axis.device.send_command(TurntableCommand(action="stop")) is False:
@@ -469,7 +526,8 @@ class TurntableController:
                         axis._stop_failed(exc)
                 for axis in sent:
                     try:
-                        results[axis.config.device_id] = axis._confirm_stop()
+                        results[axis.config.device_id] = axis._confirm_stop(
+                            allow_reset=reset_stop_allowed.get(axis, False))
                     except Exception as exc:
                         axis._stop_failed(exc)
                 return results
@@ -482,10 +540,15 @@ class TurntableController:
         logger.warning("Turntable %s stop failed: %s", self.config.device_id, exc)
         self._fail("停止未确认")
 
-    def _confirm_stop(self):
+    def _is_reset_idle(self, status):
+        return (status.get("work_state") == 0 and status.get("speed_raw") == 0
+                and status.get("busy") is False)
+
+    def _confirm_stop(self, *, allow_reset=False):
         deadline = time.monotonic() + 3
         previous = None
         stable = 0
+        reset_allowed = allow_reset
         while time.monotonic() < deadline:
             try:
                 status = self.device.read_status()
@@ -501,9 +564,13 @@ class TurntableController:
                 continue
             if time.monotonic() >= deadline:
                 break
-            stable = stable + 1 if self._is_stopped(status) and previous == status["position"] else 1 if self._is_stopped(status) else 0
+            if status.get("work_state") not in (0, 0x20):
+                reset_allowed = False
+            stopped = self._is_stopped(status) or (reset_allowed and self._is_reset_idle(status))
+            stable = stable + 1 if stopped and previous == status["position"] else 1 if stopped else 0
             if stable >= self.stable_reads:
                 self.stop_confirmed = True
+                self._reset_stop_confirmed = reset_allowed and self._is_reset_idle(status)
                 self._requires_stop = False
                 self._stability_pending = False
                 self._stable_position = status["position"]
@@ -515,7 +582,7 @@ class TurntableController:
                 self._block(None)
                 logger.info("Turntable %s stop confirmed at %s", self.config.device_id, status["position"])
                 return True
-            previous = status["position"] if self._is_stopped(status) else None
+            previous = status["position"] if stopped else None
             time.sleep(0.1)
         self._fail("停止未确认")
         return False

@@ -35,7 +35,7 @@ test('saving a converted A/B draft preserves a separate four-lane draft and can 
   const store=storage()
   store.data.set(multi.legacyGuidedDraftKey,JSON.stringify(history.guidedHistoryDraft({axes:[[30],[35],[1],[2],[90],[10]]},'A/B')))
   store.data.set(multi.guidedMultiDraftKey,'other draft')
-  const open=()=>view('views/MultiFeedPage.vue',{
+  const open=()=>view('views/ExperimentWizardPage.vue',{
     '../experiment/guidedProgress':progress,
     '../experiment/multiFeed':multi,'../experiment/batch':batch,'../experiment/testAutomation':timing,
     'vue-router':{useRoute:()=>({path:'/experiment/batch',query:{new:'1',draft:'ab'}}),useRouter:()=>({})},
@@ -55,7 +55,7 @@ test('saving a converted A/B draft preserves a separate four-lane draft and can 
 
 test('ordinary guided form posts four initial feeds to guided API and keeps drafts separate',async()=>{
   const store=storage(),posts:any[]=[],routes:any[]=[]
-  const p=view('views/MultiFeedPage.vue',{
+  const p=view('views/ExperimentWizardPage.vue',{
     '../experiment/guidedProgress':progress,
     '../experiment/multiFeed':multi,'../experiment/batch':batch,'../experiment/testAutomation':timing,
     'vue-router':{useRoute:()=>({path:'/experiment/batch',query:{new:'1'}}),useRouter:()=>({replace:(r:any)=>routes.push(r)})},
@@ -63,6 +63,14 @@ test('ordinary guided form posts four initial feeds to guided API and keeps draf
   },{localStorage:store.localStorage,AbortController,setTimeout:()=>1,clearTimeout(){}},{standardGuided:true})
   try {
     const s=p.state
+    assert.deepEqual(plain(s.lanes.slice(0,2).map((lane:any)=>({prime:lane.prime,available:lane.available,direction:lane.direction,code:lane.code,speed:lane.speed}))),[
+      {prime:2,available:'',direction:'Z',code:0,speed:100},
+      {prime:2,available:'',direction:'Z',code:0,speed:100},
+    ])
+    assert.equal(s.values.prime_cycles,2)
+    assert.equal(s.values.prime_heat_minutes,0)
+    assert.equal(s.values.prime_drain_flow,15)
+    assert.equal(s.values.prime_drain_seconds,200)
     for(const lane of s.lanes){lane.selected=true;lane.temps.start='30';lane.volumes.start='0.1'}
     s.target.start='100';s.hold.start='10';s.mode.value='auto_power'
     s.saveDraft()
@@ -71,16 +79,49 @@ test('ordinary guided form posts four initial feeds to guided API and keeps draf
     await s.preview()
     assert.equal(posts[0].url,'/api/guided/preview')
     assert.deepEqual(Object.keys(posts[0].body.lanes),['A','B','C','D'])
+    for(const lane of Object.values(posts[0].body.lanes) as any[]) {
+      assert.equal(lane.prime_volume_ml,2)
+      assert.equal(lane.speed_hz,100)
+      assert.deepEqual(lane.initialization,{direction:'Z',initialization_code:0})
+    }
+    assert.equal(posts[0].body.prime_cycles,2)
+    assert.equal(posts[0].body.prime_heat_minutes,0)
+    assert.equal(posts[0].body.prime_drain_flow,15)
+    assert.equal(posts[0].body.prime_drain_seconds,200)
     assert.equal(posts[0].body.feed_order,undefined)
     assert.equal(posts[0].body.feed_margin_seconds,undefined)
     for(const lane of Object.values(posts[0].body.lanes) as any[])assert.equal(lane.hold_offsets_seconds,undefined)
-    s.confirmed.value=true
+    s.confirmed.value=s.plumbingConfirmed.value=s.primingConfirmed.value=s.initializationConfirmed.value=s.bottlesConfirmed.value=true
     await s.start()
     assert.equal(posts[1].url,'/api/guided/start')
     assert.equal(posts[1].body.hot_feed_confirmed,undefined)
     assert.deepEqual(plain(routes[0]),{path:'/experiment/batch',query:{resume:'1',batch_id:'normal'}})
     assert.ok(!store.data.has(multi.guidedMultiDraftKey))
   } finally {p.dispose()}
+})
+
+test('guided draft restore fills defaults over previously saved empty priming fields',()=>{
+  const store=storage()
+  const open=()=>view('views/ExperimentWizardPage.vue',{
+    '../experiment/guidedProgress':progress,'../experiment/multiFeed':multi,'../experiment/batch':batch,'../experiment/testAutomation':timing,
+    'vue-router':{useRoute:()=>({path:'/experiment/batch',query:{new:'1'}}),useRouter:()=>({})},
+  },{localStorage:store.localStorage,AbortController,setTimeout:()=>1,clearTimeout(){}},{standardGuided:true})
+  const first=open()
+  try {
+    first.state.lanes[0].prime='';first.state.lanes[0].direction='';first.state.lanes[0].code=''
+    first.state.values.prime_cycles='';first.state.values.prime_heat_minutes='';first.state.values.prime_drain_flow='';first.state.values.prime_drain_seconds=''
+    first.state.saveDraft()
+  } finally {first.dispose()}
+  const restored=open()
+  try {
+    assert.equal(restored.state.lanes[0].prime,2)
+    assert.equal(restored.state.lanes[0].direction,'Z')
+    assert.equal(restored.state.lanes[0].code,0)
+    assert.equal(restored.state.values.prime_cycles,2)
+    assert.equal(restored.state.values.prime_heat_minutes,0)
+    assert.equal(restored.state.values.prime_drain_flow,15)
+    assert.equal(restored.state.values.prime_drain_seconds,200)
+  } finally {restored.dispose()}
 })
 
 test('combined history shows and reuses initial C/D feeds with their original settings',async()=>{
@@ -134,7 +175,7 @@ for(const waitType of ['heater_pair_reached','heater_pair_stable'])test(`editor 
 test('four-feed progress keeps stale readings, cleanup and recovery distinct from completion',async()=>{
   let offline=false
   const data:any={batch_id:'demo',state:'running',progress:{activity:{wait_type:'heater_pair_reached'}}}
-  const p=view('views/MultiFeedPage.vue',{
+  const p=view('views/ExperimentWizardPage.vue',{
     '../experiment/guidedProgress':progress,'../experiment/multiFeed':multi,
     '../experiment/batch':batch,'../experiment/testAutomation':timing,
     'vue-router':{useRoute:()=>({path:'/experiment/batch/multi',query:{batch_id:'demo'}}),useRouter:()=>({})},

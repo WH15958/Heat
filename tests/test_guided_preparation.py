@@ -413,7 +413,7 @@ def test_precharge_heating_delay_starts_at_target_with_independent_timeout(prepa
         request=spec(prime_heat_minutes=30, precursor_timeout=60)
         steps=guided.priming_recipe(request,'timing')['steps']
         ids=[s['id'] for s in steps]
-        assert ids.index('prime_heat_1_start') < ids.index('prime_heat_both_reached') < ids.index('prime_heat_duration') < ids.index('prime_1_1_aspirate')
+        assert ids.index('prime_heat_1_start') < ids.index('prime_heat_both_reached') < ids.index('prime_heat_duration') < ids.index('prime_cycle_1_aspirate')
         delay=parser.parse_experiment_data(dict(steps=[steps[ids.index('prime_heat_duration')]]))['steps'][0]
         reached=parser.parse_experiment_data(dict(steps=[steps[ids.index('prime_heat_both_reached')]]))['steps'][0]
         def read(did):

@@ -304,10 +304,10 @@ class GuidedTests(unittest.TestCase):
         data = guided.priming_recipe(request, "test")
         initializations = [s for s in data["steps"] if s["type"] == "syringe_pump.initialize"]
         self.assertEqual([s["params"]["device_id"] for s in initializations], ["syringe_pump1", "syringe_pump2"])
-        motions = [s for s in data["steps"] if s["type"] in ("syringe_pump.aspirate", "syringe_pump.dispense")]
-        self.assertEqual([s["params"]["device_id"] for s in motions],
-                         ["syringe_pump1"]*6+["syringe_pump2"]*6)
-        self.assertEqual([s["type"].split(".")[1] for s in motions], ["aspirate", "dispense"]*6)
+        motions = [s for s in data["steps"] if s["type"] in ("syringe_pair.aspirate", "syringe_pair.dispense")]
+        self.assertEqual([s["type"] for s in motions], ["syringe_pair.aspirate", "syringe_pair.dispense"]*3)
+        self.assertTrue(all({feed["device_id"] for feed in step["params"]["feeds"]} == {"syringe_pump1", "syringe_pump2"}
+                            for step in motions))
         drain = next(s for s in data["steps"] if s["id"] == "prime_drain")
         self.assertEqual(drain["params"]["flow_duration_seconds"], 123)
         self.assertEqual(drain["params"]["flow_rate"], 2)
@@ -322,7 +322,7 @@ class GuidedTests(unittest.TestCase):
         self.assertFalse(any(s["type"] == "microwave.start" for s in data["steps"]))
         ids = [s["id"] for s in data["steps"]]
         self.assertLess(ids.index("prime_initialize_2"), ids.index("prime_heat_0_set"))
-        self.assertLess(ids.index("prime_heat_both_reached"), ids.index("prime_1_1_aspirate"))
+        self.assertLess(ids.index("prime_heat_both_reached"), ids.index("prime_cycle_1_aspirate"))
         self.assertLess(ids.index("prime_recheck_temperature"), ids.index("prime_drain"))
         for changes in (dict(reactor_available_ml=7), dict(source_available_a_ml=3),
                         dict(waste_available_ml=8), dict(prime_cycles=0), dict(prime_drain_seconds=0), dict(prime_drain_flow=0),
@@ -339,7 +339,7 @@ class GuidedTests(unittest.TestCase):
         with patch.object(guided.hashlib, "sha256", wraps=hashlib.sha256) as digest:
             current = guided.priming_signature(request)
         fields = json.loads(digest.call_args.args[0])
-        self.assertEqual(fields.pop("priming_protocol"), "cooling100_four_ring_collection_v9")
+        self.assertEqual(fields.pop("priming_protocol"), "cooling100_four_ring_collection_v10_parallel_syringe_prime")
         previous_fields = dict(fields, priming_protocol="cooling55_startup_stop_v7")
         self.assertNotEqual(current, hashlib.sha256(json.dumps(previous_fields, sort_keys=True, allow_nan=False).encode()).hexdigest())
         self.assertTrue({"heater1", "heater2"}.issubset({d["device_id"] for d in fields["devices"]}))
@@ -388,8 +388,13 @@ class GuidedTests(unittest.TestCase):
             self.assertEqual(batch.executor._active_heaters, {"heater1", "heater2"})
             self.assertFalse(any(c[0] == "heater_stop" for c in dm.calls))
             prime_calls = [c for c in dm.calls if c[0] in ("aspirate", "dispense")]
-            self.assertEqual(prime_calls, [(action, did) for did in ("syringe_pump1", "syringe_pump2")
-                                          for _ in range(2) for action in ("aspirate", "dispense")])
+            for offset in range(0, len(prime_calls), 4):
+                self.assertEqual({did for action, did in prime_calls[offset:offset + 2]},
+                                 {"syringe_pump1", "syringe_pump2"})
+                self.assertEqual({did for action, did in prime_calls[offset + 2:offset + 4]},
+                                 {"syringe_pump1", "syringe_pump2"})
+                self.assertEqual({action for action, _ in prime_calls[offset:offset + 2]}, {"aspirate"})
+                self.assertEqual({action for action, _ in prime_calls[offset + 2:offset + 4]}, {"dispense"})
             with self.assertRaises(ValueError):
                 await batch.resume()
             with self.assertRaises(ValueError):
@@ -505,7 +510,7 @@ class GuidedTests(unittest.TestCase):
             batch = guided.GuidedBatch(dm, spec())
             original = guided.atomic_record
             def save(record, directory=None):
-                if record.get("last_step") == "prime_1_1_aspirate":
+                if record.get("last_step") == "prime_cycle_1_aspirate":
                     raise OSError("disk full during priming")
                 return original(record, directory)
             with patch.object(guided, "atomic_record", side_effect=save):

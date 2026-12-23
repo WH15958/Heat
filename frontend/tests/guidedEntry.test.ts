@@ -23,8 +23,7 @@ function page(){
   'vue-router':{useRoute:()=>route,useRouter:()=>({push:async(v:any)=>{route.path=typeof v==='string'?v:v.path;route.query=typeof v==='string'?{}:v.query},replace:async(v:any)=>{route.query=v.query}})},
   axios:{get:async(url:string,options?:any)=>{calls.push(url);if(failed.has(url))throw Error('unavailable');if(url==='/api/test-automation/current')return{data:await flexible.current};if(url==='/api/test-automation/batches')return{data:flexible.records};if(url.endsWith('/current'))return{data:current};if(url.endsWith('/batches'))return{data:records};if(url.endsWith('/runs')){const batchId=options?.params?.batch_id;assert.ok(batchId,'history summaries must be batch-filtered');const batch=details[batchId];const ids=[batch?.priming?.run_id,...(batch?.groups||[]).map((g:any)=>g.run_id)];return{data:runs.filter(r=>r.metadata?.batch_id===batchId||ids.includes(r.run_id))}};if(url.includes('/history/runs/')){const run=runs.find(r=>r.run_id===decodeURIComponent(url.split('/').pop()!));if(!run)throw Error('missing run');return{data:run}};if(url.endsWith('/plan')){if(failPlan)throw Error('missing');return{data:plans[url.split('/')[3]!]}};return{data:details[url.split('/')[3]!]}}},
   'element-plus':{ElMessageBox:{confirm:async()=>{if(!confirm)throw 'cancel'}}},
-  './TestAutomationPage.vue':{},'../experiment/testAutomation':timing,
-  './MultiFeedPage.vue':{},'../experiment/multiFeed':multiFeed,'./BatchExperimentPage.vue':{},'../components/BatchHistoryCharts.vue':{},'../experiment/guidedProgress':progress,'../experiment/guidedCollection':collection,'../experiment/guidedHistory':history,
+  './ExperimentWizardPage.vue':{},'../experiment/testAutomation':timing,'../experiment/multiFeed':multiFeed,'../components/BatchHistoryCharts.vue':{},'../experiment/guidedProgress':progress,'../experiment/guidedCollection':collection,'../experiment/guidedHistory':history,
  }
  const exports:any={},scope=vue.effectScope()
  runInNewContext(compiled,{exports,localStorage:{getItem:(k:string)=>stored.get(k)||null,setItem:(k:string,v:string)=>stored.set(k,v),removeItem:(k:string)=>stored.delete(k)},require:(name:string)=>{assert.ok(name in imports,name);return imports[name]}})
@@ -96,7 +95,7 @@ test('new experiment replaces only a confirmed multi-feed draft and opens the un
   p.state.checkDraft();assert.equal(p.state.drafts.value.length,4)
   await p.state.create();assert.equal(p.stored.size,4);assert.equal(p.route.path,'/experiment/batch')
   p.confirm();await p.state.create();assert.equal(p.stored.size,3);assert.ok(!p.stored.has(multiFeed.multiDraftKey))
-  assert.equal(p.route.path,'/experiment/batch/multi')
+   assert.equal(p.route.path,'/experiment/batch');assert.equal(p.route.query.mode,'flex')
  }finally{p.dispose()}
 })
 
@@ -118,7 +117,7 @@ test('partial failures retain actionable results and prevent any new setup',asyn
   p.setRecords([{batch_id:'a'}]);await p.state.load();assert.ok(p.state.error.value)
   assert.equal(p.state.records.value[0].batch_id,'a');assert.equal(p.state.pending.value.length,1)
   await p.state.create();assert.equal(p.route.path,'/experiment/batch')
-  await p.state.openCurrent(p.state.pending.value[0]);assert.equal(p.route.path,'/experiment/batch/multi');assert.equal(p.route.query.batch_id,'f')
+   await p.state.openCurrent(p.state.pending.value[0]);assert.equal(p.route.path,'/experiment/batch');assert.equal(p.route.query.mode,'flex');assert.equal(p.route.query.batch_id,'f')
  }finally{p.dispose()}
 })
 
@@ -126,14 +125,14 @@ test('both current sources route to the matching multi or dual control page',asy
  for(const [source,request,path,marker,id] of [
   ['guided',{},'/experiment/batch',undefined,undefined],
   ['guided',{lanes:{B:{}}},'/experiment/batch',undefined,'B'],
-  ['test-automation',{feed_order:'AB'},'/experiment/batch','flex',undefined],
-  ['test-automation',{feed_order:'multi',lanes:{B:{}}},'/experiment/batch/multi',undefined,'B'],
+   ['test-automation',{feed_order:'AB'},'/experiment/batch','flex','B'],
+   ['test-automation',{feed_order:'multi',lanes:{B:{}}},'/experiment/batch','flex','B'],
  ] as const){
   const p=page();try{
    p.setCurrent({state:'running',batch_id:'B',request});p.flexible.current={state:'interrupted',recovery_required:true,batch_id:'B',request}
    await p.state.load();assert.equal(p.state.pending.value.length,2)
    await p.state.openCurrent(p.state.pending.value.find((v:any)=>v.source===source))
-   assert.equal(p.route.path,path);assert.equal(p.route.query.source,marker);assert.equal(p.route.query.batch_id,id)
+    assert.equal(p.route.path,path);assert.equal(p.route.query.mode,marker);assert.equal(p.route.query.batch_id,id)
    if(path==='/experiment/batch')assert.equal(p.route.query.resume,'1')
   }finally{p.dispose()}
  }
@@ -149,7 +148,7 @@ test('old sequential conditions retain order, timing, draft destination and cros
   p.flexible.current={state:'idle'};await p.state.load();await p.state.readDetail('B');await p.state.reuseConditions()
   const saved=JSON.parse(p.stored.get(timing.testDraftKey)!).request
   assert.equal(saved.feed_order,'BA');assert.equal(saved.feed_anchor,'hold');assert.deepEqual(saved.delays_minutes,[2,3])
-  assert.equal(saved.hot_feed_confirmed,undefined);assert.equal(p.route.query.source,'flex')
+   assert.equal(saved.hot_feed_confirmed,undefined);assert.equal(p.route.query.mode,'flex');assert.equal(p.route.query.timing,'1')
  }finally{p.dispose()}
 })
 

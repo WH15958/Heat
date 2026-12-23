@@ -5,14 +5,16 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/experiment/batch/template', name: 'template-batch', component: () => import('../views/TemplateBatchPage.vue') },
-    { path: '/experiment/batch/multi', component: () => import('../views/MultiFeedPage.vue') },
+    { path: '/experiment/batch/multi', redirect: ({query, hash}) => ({
+      path: '/experiment/batch', hash, query: {...query, mode: 'flex'}
+    }) },
     { path: '/experiment/batch/timing', component: () => import('../views/FeedTimingPage.vue') },
     // Keep shared history links and the original two-lane resume links distinct.
     { path: '/experiment/test', name: 'test-automation', redirect: ({query, hash}) => ({
       path: '/experiment/batch', hash,
-      query: query.resume === '1' || query.new === '1' ? {...query, source: 'flex'} : query,
+      query: query.resume === '1' || query.new === '1' ? {...query, mode: 'flex', timing: '1'} : query,
     }) },
-    { path: '/experiment/test/multi', redirect: '/experiment/batch/multi' },
+    { path: '/experiment/test/multi', redirect: ({query, hash}) => ({path: '/experiment/batch', hash, query: {...query, mode: 'flex'}}) },
     { path: '/experiment/test/timing', redirect: '/experiment/batch/timing' },
     { path: '/experiment/batch', name: 'batch-experiment', component: () => import('../views/GuidedEntryPage.vue') },
     { path: '/', name: 'dashboard', component: () => import('../views/Dashboard.vue') },
@@ -50,7 +52,7 @@ router.beforeEach(async to => {
     else if (localStorage.getItem(legacyGuidedDraftKey)) {
       return { path: to.path, query: { ...to.query, draft: 'ab' }, hash: to.hash }
     }
-    return { path: '/experiment/batch/multi', hash: to.hash }
+    return { path: '/experiment/batch', hash: to.hash, query: { mode: 'flex' } }
   } catch {
     return { path: '/experiment/batch' }
   }

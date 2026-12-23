@@ -930,9 +930,9 @@ interval_time: 0
 引导式片段使用 100℃门槛；60 分钟仅为暂定超时上限，须由实验室验证。引导式完整批次会在收取前复查降温条件，再切换产物阀并抽液。
 
 
-### 多泵并行排液
+### 多泵并行吸液与排液
 
-新增 `syringe_pair.dispense`，params.feeds 须包含 2–4 台不同已配置注射泵的排液参数对象，仅允许 device_id、volume、unit、speed、timeout；每路复用 SyringeCommand 的 dispense 校验与行程确认。动作必须 enabled=true、on_error=stop。已有同步驱动不变，由上层并行下发并等待全部完成，一路失败停止本步全部进料端。暂停只在整个并行动作边界生效，不能保证精确硬件同步启动。
+新增 `syringe_pair.aspirate` 和 `syringe_pair.dispense`，params.feeds 须包含 2–4 台不同已配置注射泵的吸液或排液参数对象，仅允许 device_id、volume、unit、speed、timeout；每路复用 SyringeCommand 对应动作的校验与行程确认。动作必须 enabled=true、on_error=stop。已有同步驱动不变，由上层并行下发并等待全部完成，一路失败停止本步全部进料端。暂停只在整个并行动作边界生效，不能保证精确硬件同步启动。
 
 ```yaml
 - id: feed_both
@@ -943,6 +943,8 @@ interval_time: 0
       - {device_id: syringe_pump1, volume: 0.1, unit: mL, speed: 100, timeout: 120}
       - {device_id: syringe_pump2, volume: 0.1, unit: mL, speed: 100, timeout: 120}
 ```
+
+预充使用相同的 `feeds` 结构，将动作类型改为 `syringe_pair.aspirate` 即可并行吸液。引导式预充按每个循环先完成所有参与泵的吸液，再完成所有参与泵的排液。
 
 ### 微波保护保温 `microwave_monitored_hold`
 
@@ -1050,4 +1052,4 @@ minimum_seconds必须为非负有限整秒，非零时只允许用于microwave_t
 
 原版四路引导生成的 `guided_parameters` 按「已选端温度（A–D 顺序）→ 已选端剂量（相同顺序）→ 微波温度 → 保温分钟 → 按模式可选的升温分钟/功率」排列。`lane_conditions` 保存各参与端 `temperature`、`volume_ml` 和 `hold_offset_seconds: null`，原版不生成内部 `hold_feed`。旧双路记录和 YAML 不改写。
 
-`heater_pair_reached` / `heater_pair_stable` 的标识保持兼容，`targets` 支持 1–4 台互不重复的加热器；搭建式图形编辑器可增删全部目标。并行 `syringe_pair.dispense` 支持 2–4 台互不重复的泵。包含转盘回零/换瓶的搭建式配方会在运行前占用、检查已启用且已配置绑定的所有注射泵，动作前逐台确认停止，包含 C/D。
+`heater_pair_reached` / `heater_pair_stable` 的标识保持兼容，`targets` 支持 1–4 台互不重复的加热器；搭建式图形编辑器可增删全部目标。并行 `syringe_pair.aspirate` / `syringe_pair.dispense` 支持 2–4 台互不重复的泵。包含转盘回零/换瓶的搭建式配方会在运行前占用、检查已启用且已配置绑定的所有注射泵，动作前逐台确认停止，包含 C/D。

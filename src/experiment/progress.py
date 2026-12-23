@@ -1,11 +1,37 @@
 """Read-only execution observations. No hardware calls or completion decisions."""
 import copy
 import math
+import re
 import time
 
 
 def valid_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+_PRIMING_STEP_RE = re.compile(r"prime_(?:(?P<lane>[1-4])_(?P<legacy_cycle>\d+)|cycle_(?P<cycle>\d+))_(?P<action>aspirate|dispense)$")
+
+
+def priming_step_info(step_id):
+    match = _PRIMING_STEP_RE.fullmatch(step_id or "")
+    if not match:
+        return None
+    return {
+        "lane": int(match.group("lane")) if match.group("lane") else None,
+        "cycle": int(match.group("legacy_cycle") or match.group("cycle")),
+        "action": match.group("action"),
+        "parallel": match.group("cycle") is not None,
+    }
+
+
+def priming_step_label(step_id):
+    info = priming_step_info(step_id)
+    if not info:
+        return None
+    action = "吸液" if info["action"] == "aspirate" else "排液"
+    if info["parallel"]:
+        return f"参与泵并行第{info['cycle']}次{action}"
+    return f"注射泵{info['lane']} 第{info['cycle']}次{action}"
 
 
 class ActivityProgress:
@@ -116,9 +142,22 @@ def guided_activity(step, observation):
         elif sid.startswith("prime_drain"):
             activity.update(title="停止预充排液" if sid.endswith("stop") else "正在排出预充液", description="通道四经 NC 排废；设定时长结束后仍需设备确认完成。")
         else:
-            parts = sid.split("_")
-            if len(parts) == 4 and parts[1] in ("1", "2", "3", "4"):
-                activity.update(title=f"注射泵 {'ABCD'[int(parts[1])-1]} · 第 {parts[2]} 次预充", description="正在吸取前驱体，等待泵完成。" if parts[3] == "aspirate" else "正在排出前驱体，等待泵完成。")
+            info = priming_step_info(sid)
+            if info:
+                action = "吸液" if info["action"] == "aspirate" else "排液"
+                if info["parallel"]:
+                    feeds = params.get("feeds", [])
+                    activity.update(
+                        title=f"参与泵并行第 {info['cycle']} 次{action}",
+                        description=f"所有参与端同时{action}，等待各台注射泵分别确认完成。",
+                        device_ids=[feed["device_id"] for feed in feeds],
+                        feeds=[{key: feed[key] for key in ("device_id", "volume", "unit")} for feed in feeds],
+                    )
+                else:
+                    activity.update(
+                        title=f"注射泵 {'ABCD'[info['lane']-1]} · 第 {info['cycle']} 次预充",
+                        description="正在吸取前驱体，等待泵完成。" if info["action"] == "aspirate" else "正在排出前驱体，等待泵完成。",
+                    )
     elif sid.startswith("heat_"):
         activity.update(stage="stabilizing", title="等待前驱体稳定到温" if sid == "heat_both_stable" else "调整前驱体加热", description="各参与端稳定到达本组目标温度后吸液与进料。")
     elif sid.startswith("aspirate_") or sid == "feed_both":

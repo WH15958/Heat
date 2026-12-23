@@ -17,7 +17,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from src.experiment.progress import guided_activity
+from src.experiment.progress import guided_activity, priming_step_info, priming_step_label
 from src.experiment.editor import validate_source
 from src.experiment.engine import ExperimentEngine, ExperimentState
 from src.experiment.executor import StepExecutor
@@ -237,7 +237,7 @@ def priming_signature(spec):
     from src.utils.config import ConfigManager
     fields = spec.model_dump(exclude={"plumbing_confirmed", "priming_confirmed", "initialization_confirmed", "priming_batch_id", "bottles_confirmed"})
     config = ConfigManager().load()
-    fields["priming_protocol"] = "cooling100_four_ring_collection_v9"
+    fields["priming_protocol"] = "cooling100_four_ring_collection_v10_parallel_syringe_prime"
     fields["devices"] = [device.to_dict() for group in (config.syringe_pumps, config.valves,
         config.pumps, config.microwaves, config.heaters, config.turntables) for device in group
         if device.device_id in tuple(t.collection_peer for t in config.turntables if t.collection_axis == "rotation") + ("valve1", "pump1", "microwave1", "turntable1") + tuple(f"{prefix}{n}" for n in spec.lane_numbers for prefix in ("heater", "syringe_pump"))]
@@ -267,12 +267,17 @@ def priming_recipe(spec, batch_id):
         timeout=spec.precursor_timeout))
     add("prime_heat_duration", "wait", wait=dict(type="duration",
         seconds=hold_seconds(spec.prime_heat_minutes)))
-    for n, (volume, speed) in zip(spec.lane_numbers, zip(spec.prime_volumes, spec.speeds)):
-        for cycle in range(1, spec.prime_cycles+1):
-            params = dict(device_id=f"syringe_pump{n}", volume=volume, unit="mL",
-                          speed=speed, timeout=spec.syringe_timeout)
-            for action in ("aspirate", "dispense"):
-                add(f"prime_{n}_{cycle}_{action}", "syringe_pump."+action, params)
+    feeds = [dict(device_id=f"syringe_pump{n}", volume=volume, unit="mL",
+                  speed=speed, timeout=spec.syringe_timeout)
+             for n, volume, speed in zip(spec.lane_numbers, spec.prime_volumes, spec.speeds)]
+    for cycle in range(1, spec.prime_cycles+1):
+        for action in ("aspirate", "dispense"):
+            if len(feeds) >= 2:
+                add(f"prime_cycle_{cycle}_{action}", "syringe_pair."+action, {"feeds": feeds})
+            else:
+                feed = feeds[0]
+                add(f"prime_{feed['device_id'].split('syringe_pump', 1)[1]}_{cycle}_{action}",
+                    "syringe_pump."+action, feed)
     waste = "NC"
     add("prime_waste_route", "valve.switch", dict(device_id="valve1", position=waste))
     add("prime_recheck_temperature", "wait", wait=dict(type="microwave_temperature_below",
@@ -655,16 +660,19 @@ class GuidedBatch:
                        for action, verb in (("set", "设置温度："), ("start", "开始加热："))},
                     "prime_waste_route": "切向废液端", "prime_recheck_temperature": "排液前复查温度",
                     "prime_drain": "预充排废液", "prime_drain_stop": "停止预充排液"}
-                result["progress"]["step_label"] = prime_labels.get(p.step_id, label)
+                result["progress"]["step_label"] = prime_labels.get(p.step_id, priming_step_label(p.step_id) or label)
                 if p.step_id.startswith("prime_initialize_"):
                     result["progress"]["device_id"] = "syringe_pump" + parts[2]
                 elif p.step_id in ("prime_heat_both_reached", "prime_heat_both_stable", "prime_heat_duration"):
                     result["progress"]["device_id"] = " / ".join(f"heater{n}" for n in self.spec.lane_numbers)
                 elif p.step_id.startswith("prime_heat_"):
                     result["progress"]["device_id"] = f"heater{int(parts[2])+1}"
-                elif len(parts) == 4 and parts[1] in ("1", "2", "3", "4"):
-                    result["progress"].update(device_id="syringe_pump"+parts[1], cycle=int(parts[2]),
-                        step_label=f"注射泵{parts[1]} 第{parts[2]}次 " + ("吸取" if parts[3] == "aspirate" else "排出"))
+                elif (info := priming_step_info(p.step_id)):
+                    result["progress"]["cycle"] = info["cycle"]
+                    if info["lane"] is not None:
+                        result["progress"]["device_id"] = "syringe_pump" + str(info["lane"])
+                    elif self.executor._activity_step and info["parallel"]:
+                        result["progress"]["device_ids"] = [feed["device_id"] for feed in self.executor._activity_step.params.get("feeds", [])]
                 elif p.step_id.startswith("prime_drain"):
                     result["progress"]["device_id"] = "pump1 / 通道4"
                 elif p.step_id == "prime_waste_route":
@@ -1077,10 +1085,18 @@ class GuidedBatch:
             run = self.engine.exp_logger.active_run
             if run:
                 self.record["priming"]["steps"] = list(run.steps)
-                self.record["priming"]["completed_cycles"] = [sum(
-                    s.get("step_id", "").startswith(f"prime_{n}_") and
-                    s.get("step_id", "").endswith("_dispense") and s.get("status") == "completed"
-                    for s in run.steps) for n in self.spec.lane_numbers]
+                completed_cycles = [0] * len(self.spec.lane_numbers)
+                for step in run.steps:
+                    if step.get("status") != "completed":
+                        continue
+                    info = priming_step_info(step.get("step_id", ""))
+                    if not info or info["action"] != "dispense":
+                        continue
+                    if info["parallel"]:
+                        completed_cycles = [count + 1 for count in completed_cycles]
+                    elif info["lane"] in self.spec.lane_numbers:
+                        completed_cycles[self.spec.lane_numbers.index(info["lane"])] += 1
+                self.record["priming"]["completed_cycles"] = completed_cycles
         try:
             self.save()
         except Exception:

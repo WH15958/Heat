@@ -53,7 +53,7 @@ test('entry routes four-feed reuse to the four-feed draft and blocks reuse durin
   try {
     p.state.detail.value={batch_id:'saved',experiment_name:'四路历史',request:request()}
     await p.state.reuseConditions()
-    assert.equal(routes[0],'/experiment/batch/multi')
+     assert.deepEqual(plain(routes[0]),{path:'/experiment/batch',query:{new:'1',mode:'flex',draft:'multi'}})
     const draft=JSON.parse(storage.get(multiFeed.multiDraftKey)!)
     assert.deepEqual(draft.lanes.filter((l:any)=>l.selected).map((l:any)=>l.key),['A','D'])
     assert.deepEqual(plain(p.state.commonFields.value.slice(0,2).map((f:any)=>p.state.commonValue(f.key))),[100,200])

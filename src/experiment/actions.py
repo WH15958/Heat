@@ -35,6 +35,7 @@ class ActionType(Enum):
     TURNTABLE_HOME = "turntable.home_bottle"
     TURNTABLE_NEXT = "turntable.next_bottle"
     TURNTABLE_STOP = "turntable.stop"
+    SYRINGE_PAIR_ASPIRATE = "syringe_pair.aspirate"
     SYRINGE_PAIR_DISPENSE = "syringe_pair.dispense"
     WAIT = "wait"
     EMERGENCY_STOP = "emergency_stop"

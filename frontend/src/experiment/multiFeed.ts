@@ -109,6 +109,90 @@ export function legacyGuidedMultiDraft(draft: any) {
   return result
 }
 
+// Convert the former two-lane timing wizard into the unified lane model.
+// The old draft is kept intact in localStorage until the new wizard saves its
+// normalized form, so a failed conversion never destroys user input.
+export function legacyTestAutomationDraft(draft: any) {
+  if (!draft || ![1, 2, 3].includes(draft.version) || !Array.isArray(draft.axes)
+      || !Array.isArray(draft.fixed) || !Array.isArray(draft.priming)
+      || !Array.isArray(draft.initialization) || draft.initialization.length !== 2
+      || !Number.isInteger(draft.stage) || draft.stage < 0 || draft.stage > 6) {
+    throw Error('旧时序草稿格式无效')
+  }
+  const axes = draft.axes.slice()
+  const blankAxis = () => ({mode: 'fixed', start: null, end: null, interval: null, list: ''})
+  if (draft.version === 1 && axes.length === 6) axes.push(blankAxis())
+  if (draft.version <= 2 && axes.length === 7) axes.push(blankAxis())
+  if (axes.length !== 8) throw Error('旧时序草稿格式无效')
+  const mode = ['auto_power', 'constant_rate', 'manual_power'].includes(draft.microwaveMode)
+    ? draft.microwaveMode : 'auto_power'
+  const feedOrder = ['A', 'B', 'AB', 'BA', 'AB_parallel'].includes(draft.feedOrder)
+    ? draft.feedOrder : 'AB_parallel'
+  const feedAnchor = draft.feedAnchor === 'hold' ? 'hold' : 'before_heat'
+  const order = feedOrder === 'A' || feedOrder === 'B' ? [feedOrder] : feedOrder === 'AB_parallel' ? ['A', 'B'] : feedOrder.split('')
+  const delayedKey = feedAnchor === 'hold' && order.length === 2 ? order[1] : null
+  const axis = (source: any, label: string, unit: string, _seconds = false): FeedAxis => {
+    if (!source || !['fixed', 'range', 'list'].includes(source.mode)) throw Error('旧时序草稿格式无效')
+    const list = typeof source.list === 'string' ? source.list : ''
+    return {
+      ...makeAxis(label, unit),
+      mode: source.mode,
+      start: source.start == null ? '' : String(source.start),
+      end: source.end == null ? '' : String(source.end),
+      interval: source.interval == null ? '' : String(source.interval),
+      list,
+    }
+  }
+  const fields = Object.fromEntries(draft.fixed.map((field: any) => [field.key, field.value ?? '']))
+  const priming = Object.fromEntries(draft.priming.map((field: any) => [field.key, field.value ?? '']))
+  const lane = (key: string, index: number) => ({
+    key,
+    selected: order.includes(key),
+    phase: delayedKey === key ? 'hold' : 'initial',
+    temps: axis(axes[index], key + ' 路目标温度', '℃'),
+    volumes: axis(axes[index + 2], key + ' 路剂量', 'mL'),
+    times: delayedKey === key
+      ? axis(draft.delayAxis, key + ' 路延迟进料时刻', '分钟', true)
+      : makeAxis(key + ' 路延迟进料时刻', '分钟'),
+    speed: draft[index === 0 ? 'speedA' : 'speedB'] ?? 100,
+    prime: priming['prime_volume_' + key.toLowerCase()] ?? 2,
+    available: priming['source_available_' + key.toLowerCase() + '_ml'] ?? '',
+    direction: draft.initialization[index]?.direction ?? 'Z',
+    code: draft.initialization[index]?.initialization_code ?? 0,
+  })
+  const values: Record<string, number | string> = {
+    repeats: draft.repeats ?? 1,
+    feed_margin_seconds: draft.feedMargin ?? 5,
+    prime_cycles: priming.prime_cycles ?? 2,
+    prime_heat_minutes: draft.primeHeatMinutes ?? 0,
+    prime_drain_flow: priming.prime_drain_flow ?? 15,
+    prime_drain_seconds: priming.prime_drain_seconds ?? 200,
+  }
+  const mapping: Record<string, string> = {
+    drainFlow: 'drain_flow', productTime: 'product_drain_seconds', flow: 'clean_flow',
+    volume: 'clean_volume', wait: 'clean_dwell', cycles: 'clean_cycles', cleanTime: 'clean_drain_seconds',
+  }
+  for (const [oldKey, key] of Object.entries(mapping)) values[key] = fields[oldKey] ?? ''
+  for (const key of ['reactor_available_ml', 'waste_available_ml']) if (priming[key] != null) values[key] = priming[key]
+  values.turntable_drip_seconds = draft.turntableDripSeconds ?? ''
+  const result: any = {
+    name: draft.experimentName ?? '', stage: Number.isInteger(draft.stage) ? draft.stage : 0, mode,
+    legacyTiming: true, feedOrder, feedAnchor, delayAxis: draft.delayAxis, feedMargin: draft.feedMargin ?? 5,
+    lanes: [lane('A', 0), lane('B', 1),
+      {key: 'C', selected: false, phase: 'initial', times: makeAxis('C 路延迟进料时刻', '分钟'), temps: makeAxis('C 路目标温度', '℃'), volumes: makeAxis('C 路剂量', 'mL'), speed: 100, prime: 2, available: '', direction: 'Z', code: 0},
+      {key: 'D', selected: false, phase: 'initial', times: makeAxis('D 路延迟进料时刻', '分钟'), temps: makeAxis('D 路目标温度', '℃'), volumes: makeAxis('D 路剂量', 'mL'), speed: 100, prime: 2, available: '', direction: 'Z', code: 0}],
+    target: axis(axes[4], '微波反应温度', '℃'),
+    hold: axis(axes[5], '保温时长', '分钟'),
+    modeValues: {
+      constant_rate: axis(axes[6], '升温时长', '分钟'),
+      manual_power: axis(axes[7], '微波功率', '%'),
+    },
+    values,
+    direction: {drain_direction: draft.drainDirection ?? 'CCW', clean_direction: draft.cleanDirection ?? 'CW'},
+  }
+  return result
+}
+
 export function axisValues(axis: FeedAxis, delay = false) {
   if (axis.mode === 'list' && delay) return feedOffsets(axis.label, axis.list)
   const number = (value: string | number) => String(value).trim() ? Number(value) : NaN

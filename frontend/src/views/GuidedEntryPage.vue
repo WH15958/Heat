@@ -1,8 +1,6 @@
 <template>
-  <TestAutomationPage v-if="setup && route.query.source==='flex'" />
-  <BatchExperimentPage v-else-if="legacySetup" />
-  <MultiFeedPage v-else-if="setup" standard-guided />
-  <div v-else class="guided-entry" :class="{'history-mode':history}">
+  <ExperimentWizardPage v-if="setup" :mode="wizardMode" />
+  <div v-else class="guided-entry" :class="{'history-mode':history}" :data-legacy-setup="legacySetup ? '1' : undefined">
     <header v-if="history"><div><h2>历史实验</h2><p>查看批次结果与温度曲线</p></div><el-button @click="router.push('/experiment/batch')">返回实验入口</el-button></header>
     <el-alert v-if="draftError" :title="draftError" type="warning" :closable="false" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
@@ -89,9 +87,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessageBox } from 'element-plus'
-import BatchExperimentPage from './BatchExperimentPage.vue'
-import MultiFeedPage from './MultiFeedPage.vue'
-import TestAutomationPage from './TestAutomationPage.vue'
+import ExperimentWizardPage from './ExperimentWizardPage.vue'
 import { conditionLabel, guidedMultiDraftKey, legacyGuidedDraftKey, multiDraftKey, hasMultiFeedConditions, multiHistoryDraft, legacyGuidedMultiDraft } from '../experiment/multiFeed'
 import { testDraftKey, testHistoryDraft, testHistoryGroups, feedClock, feedOrderLabel } from '../experiment/testAutomation'
 import BatchHistoryCharts from '../components/BatchHistoryCharts.vue'
@@ -101,6 +97,9 @@ import { guidedHistoryDraft, guidedHistoryGroups, hasGuidedAxes, microwaveModeLa
 const route=useRoute(),router=useRouter()
 const draftError=ref('')
 const setup=computed(()=>route.query.new==='1'||route.query.resume==='1')
+const wizardMode=computed(()=>route.query.mode==='flex'||route.query.source==='flex'?'flex':'guided')
+// Kept as a read-only compatibility signal for integrations that used the old
+// entry component. Rendering no longer branches to a separate page.
 const legacySetup=computed(()=>route.query.resume==='1' && !route.query.batch_id)
 const history=computed(()=>route.query.view==='history')
 const records=ref<any[]>([]),detail=ref<any>(null),savedPlan=ref<any>(null),related=ref<any[]>([])
@@ -148,9 +147,9 @@ function attentionLabel(batch:any){
  return batch.phase==='ready'?'预充就绪':'当前批次'
 }
 function openCurrent({source,batch}:Current){
- if(batch.request?.feed_order==='multi')return router.push({path:'/experiment/batch/multi',query:{batch_id:batch.batch_id}})
  const query:Record<string,string>={resume:'1'}
- if(source==='test-automation')query.source='flex'
+ if(batch.request?.feed_order==='multi'){query.mode='flex';query.batch_id=batch.batch_id}
+ else if(source==='test-automation'){query.mode='flex';query.timing='1';query.batch_id=batch.batch_id}
  else if(batch.request?.lanes)query.batch_id=batch.batch_id
  return router.push({path:'/experiment/batch',query})
 }
@@ -181,10 +180,10 @@ function chooseDraft(){
  else if(drafts.value[0])continueDraft(drafts.value[0].key)
 }
 function continueDraft(key:string){
- if(key===multiDraftKey)return router.push('/experiment/batch/multi')
  const query:Record<string,string>={new:'1'}
- if(key===testDraftKey)query.source='flex'
- if(key===legacyGuidedDraftKey)query.draft='ab'
+ if(key===multiDraftKey){query.mode='flex';query.draft='multi'}
+ if(key===testDraftKey){query.mode='flex';query.timing='1';query.draft='test'}
+ if(key===legacyGuidedDraftKey)query.draft='legacy'
  return router.push({path:'/experiment/batch',query})
 }
 

@@ -265,7 +265,7 @@ async def _start_experiment_locked(filename: str, body: StartExperimentRequest, 
     for step in data["steps"]:
         if not step.enabled:
             continue
-        if step.type.value == "syringe_pair.dispense":
+        if step.type.value.startswith("syringe_pair."):
             for feed in step.params["feeds"]:
                 try:
                     if not dm.syringe(feed["device_id"]).device.is_connected():

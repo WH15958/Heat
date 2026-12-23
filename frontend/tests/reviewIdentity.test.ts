@@ -14,7 +14,7 @@ const guidedImports = {
 function runningPage() {
   const route = vue.reactive({ query: { batch_id: 'A' } })
   const prompt = deferred(), reads: ReturnType<typeof deferred>[] = [], posts: string[] = []
-  const page = view('views/MultiFeedPage.vue', {
+  const page = view('views/ExperimentWizardPage.vue', {
     ...guidedImports, 'vue-router': { useRoute: () => route, useRouter: () => ({}) },
     'element-plus': { ElMessageBox: { confirm: () => prompt.promise } },
     axios: { get: () => { const d = deferred(); reads.push(d); return d.promise },

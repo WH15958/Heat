@@ -1,4 +1,3 @@
-import * as collection from '../src/experiment/guidedCollection'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { webcrypto } from 'node:crypto'
@@ -7,13 +6,8 @@ import * as devices from '../src/api/devices'
 import * as program from '../src/utils/microwaveProgram'
 import * as connection from '../src/composables/connectionBatch'
 import * as calculations from '../src/utils/pumpCalculations'
-import * as batch from '../src/experiment/batch'
-import * as drain from '../src/experiment/drainEstimate'
-import * as priming from '../src/experiment/priming'
-import * as progress from '../src/experiment/guidedProgress'
 import * as document from '../src/experiment/document'
 import * as confirmations from '../src/composables/pendingConfirmation'
-import * as history from '../src/experiment/guidedHistory'
 
 const heaterRegistry = { heaters: { heater1: { connected: true, min_temperature: 0, max_temperature: 200 } } }
 function control(api: any, globals: any = {}) {
@@ -206,31 +200,6 @@ test('syringe stop revokes a pending initialization and only sends stop', async 
     const start = p.state.initialize(); await p.state.send({ action: 'stop' }, true)
     prompt.resolve(); await start
     assert.deepEqual(writes, ['stop'])
-  } finally { p.dispose() }
-})
-
-test('guided confirmation after leaving sends no hardware start or stop', async () => {
-  const prompt = deferred(), writes: any[] = []
-  const p = view('views/BatchExperimentPage.vue', {
-    '../experiment/guidedCollection': collection,
-    '../experiment/batch': batch, '../experiment/drainEstimate': drain, '../experiment/priming': priming, '../experiment/guidedProgress': progress, '../experiment/guidedHistory': history,
-    axios: { post: async (...args: any[]) => { writes.push(args); return { data: {} } } },
-    'element-plus': { ElMessageBox: { confirm: () => prompt.promise } },
-  }, { document: { querySelector: () => null } })
-  try {
-    const s = p.state
-    s.registry.value = { heaters: { heater1: {}, heater2: {} }, syringe_pumps: { syringe_pump1: {}, syringe_pump2: {} }, microwaves: { microwave1: {} }, pumps: { pump1: {} }, valves: { valve1: {} }, turntables:{turntable1:{bottle_count:12,pulses_per_bottle:12000,home_enabled:true,position_encoding_verified:true}} }
-    s.experimentName.value = 'isolated'; s.primeHeatMinutes.value = 0; s.turntableDripSeconds.value = 5
-    s.axes.value.forEach((a: any, i: number) => { a.start = [30, 30, 0.1, 0.1, 30, 1, 1, 50][i] })
-    s.speedA.value = s.speedB.value = 100; s.repeats.value = 1
-    s.fixed.value.forEach((f: any) => { f.value = ['productTime', 'cleanTime'].includes(f.key) ? 60 : 1 })
-    s.priming.value.forEach((f: any) => { f.value = f.key === 'prime_cycles' ? 2 : f.key === 'prime_drain_seconds' ? 480 : 10 })
-    await vue.nextTick()
-    s.stage.value = 6; s.validatedKey.value = s.requestKey.value
-    s.plumbingConfirmed.value = s.primingConfirmed.value = s.initializationConfirmed.value = s.bottlesConfirmed.value = true
-    assert.equal(s.startBlockReason.value, '')
-    const start = s.startBatch(); p.unmount(); prompt.resolve(); await start
-    assert.deepEqual(writes, [])
   } finally { p.dispose() }
 })
 

@@ -22,7 +22,8 @@ def request(order='AB', anchor='hold', delays=(0, 2, 5), seconds=600):
 def test_before_heat_and_dual_prime(order):
     delay = 2 if len(order) == 2 else 0
     spec = request(order, 'before_heat', [delay])
-    assert {s['params']['device_id'] for s in priming_recipe(spec, 'preview')['steps'] if s['type']=='syringe_pump.dispense'} == {'syringe_pump1','syringe_pump2'}
+    prime_dispense = next(s for s in priming_recipe(spec, 'preview')['steps'] if s['type']=='syringe_pair.dispense')
+    assert {feed['device_id'] for feed in prime_dispense['params']['feeds']} == {'syringe_pump1','syringe_pump2'}
     steps = compile_plan(spec)[0]['steps']
     ids = [s['id'] for s in steps]
     assert [s['id'] for s in steps if s['type']=='syringe_pump.dispense'] == ['dispense_'+lane for lane in order]
@@ -116,7 +117,8 @@ def test_simultaneous_reuses_supervised_pair_before_microwave_and_dual_prime():
     assert all('hold_feed' not in s.get('params', {}) for s in steps)
     assert plan['metadata']['feed_order'] == 'AB_parallel'
     assert plan['metadata']['automation'] == 'test'
-    assert {s['params']['device_id'] for s in priming_recipe(spec, 'preview')['steps'] if s['type'] == 'syringe_pump.dispense'} == {'syringe_pump1', 'syringe_pump2'}
+    prime_dispense = next(s for s in priming_recipe(spec, 'preview')['steps'] if s['type'] == 'syringe_pair.dispense')
+    assert {feed['device_id'] for feed in prime_dispense['params']['feeds']} == {'syringe_pump1', 'syringe_pump2'}
     parse_experiment_data(plan)
 
 

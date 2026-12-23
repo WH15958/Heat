@@ -48,31 +48,16 @@ async def start(spec: FlexibleRequest | MultiFeedRequest, request: Request):
         if pending:
             raise HTTPException(409, '参与设备待绑定：' + '、'.join(pending))
     generation = guided.control_generation()
-    async with guided._source_lock:
+    async with guided.source_lock():
         guided.check_control_generation(generation)
         return await guided.create_batch(spec, request, prime_only=False, batch_type=FlexibleBatch)
 
 
 @router.get('/current')
 async def current():
-    live = [b for b in guided._batches.values()
-            if hasattr(getattr(b, 'spec', None), 'feed_order')
-            and (b.state.value in ('running', 'paused') or b.cleanup_pending)]
-    if live:
-        return live[-1].snapshot()
-    records = [r for r in await asyncio.to_thread(guided.records) if (r.get('request') or {}).get('feed_order')]
-    if not records:
-        return {'state': 'idle'}
-    active = [r for r in records if r.get('recovery_required') or r.get('cleanup_required') or r['state'] not in guided.guided.TERMINAL]
-    latest = max(active or records, key=lambda r: r['created_at'])
-    return await guided.status(latest['batch_id'])
+    return guided.current_snapshot(flexible=True)
 
 
 @router.get('/batches')
 async def history():
-    records = await asyncio.to_thread(guided.records)
-    fields = ('batch_id', 'experiment_name', 'state', 'created_at', 'total_groups',
-              'cleanup_required', 'recovery_required', 'persistence_status')
-    return [{key: record.get(key) for key in fields}
-            for record in sorted(records, key=lambda r: r['created_at'], reverse=True)
-            if (record.get('request') or {}).get('feed_order')]
+    return await asyncio.to_thread(guided.history_records, flexible=True)

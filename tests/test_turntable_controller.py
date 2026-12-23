@@ -163,6 +163,74 @@ def test_status_reads_never_turn_reset_into_stop_command(controller):
     assert not controller.device.commands
 
 
+def test_explicit_stop_confirms_an_unmoved_startup_reset(controller, monkeypatch):
+    controller.device.work_state = 0
+    controller.read()
+    send = controller.device.send_command
+
+    def reset_after_stop(request):
+        result = send(request)
+        if request.action == 'stop':
+            controller.device.work_state = 0
+        return result
+
+    monkeypatch.setattr(controller.device, 'send_command', reset_after_stop)
+    assert controller.stop()
+    assert controller.summary()['stop_confirmed']
+    assert controller.read()['stop_confirmed']
+
+
+def test_explicit_stop_does_not_accept_reset_after_motion(controller, monkeypatch):
+    move(controller)
+    controller.device.work_state = 0
+    controller.read()
+    send = controller.device.send_command
+
+    def reset_after_stop(request):
+        result = send(request)
+        if request.action == 'stop':
+            controller.device.work_state = 0
+        return result
+
+    monkeypatch.setattr(controller.device, 'send_command', reset_after_stop)
+    assert not controller.stop()
+    assert not controller.summary()['stop_confirmed']
+
+
+def test_absolute_target_already_at_position_completes_without_motion(controller, monkeypatch):
+    controller.device.work_state = 0
+    controller.read()
+    send = controller.device.send_command
+
+    def remain_reset(request):
+        result = send(request)
+        if request.action.startswith('move_'):
+            controller.device.work_state = 0
+        return result
+
+    monkeypatch.setattr(controller.device, 'send_command', remain_reset)
+    result = controller.command(dict(action='move_absolute', position=0, speed=1000))
+    assert result['result'] == 'accepted'
+    state = controller.read()
+    assert state['action']['result'] == 'completed'
+    assert state['stop_confirmed'] and not state['motion_blocked']
+    assert '未观察到运动' in state['action']['completion_note']
+    # A later status read must retain the verified stationary-reset result.
+    assert controller.read()['stop_confirmed']
+
+
+def test_absolute_target_reset_after_observed_motion_remains_unknown(controller):
+    controller.device.work_state = 0
+    controller.read()
+    result = controller.command(dict(action='move_absolute', position=0, speed=1000))
+    assert result['result'] == 'accepted'
+    controller.device.reads.extend([(0, 4), (0, 0)])
+    assert controller.read()['action']['result'] == 'running'
+    state = controller.read()
+    assert state['action']['result'] == 'unknown'
+    assert state['motion_blocked']
+
+
 def test_guided_stable_reset_does_not_confirm_stop_or_bottle(controller):
     controller.device.work_state = 0
     controller.device.stop_ok = False

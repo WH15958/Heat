@@ -98,6 +98,7 @@ Windows 完成上述依赖安装和前端构建后，也可双击根目录的 `s
 - [连接件与配件登记](docs/device_materials/accessories/README.md)：规格、来源、数量含义与待确认项
 - [2026-11-05 全项目资料审查](docs/documentation_review_20261105.md)：覆盖清单、修订依据、验证及资料缺口
 - [2026-12-13 全项目审查报告](docs/project_review_20261213.md)：缺陷修复、回归证据、未实施建议和现场待确认事项
+- [2026-12-23 项目审查与修复](docs/project_review_20261223.md)：统一向导、并行预充、转盘复位保护、构建体积和静态资源核对
 - [docs/experiment_yaml_spec.md](docs/experiment_yaml_spec.md)：实验 YAML 规范与示例
 - [docs/troubleshooting.md](docs/troubleshooting.md)：常见故障排查
 

@@ -77,7 +77,7 @@
 
 验证入口：`tests/test_turntable_yaml.py`、原引导式转盘测试及 `frontend/tests/turntableAutomation.test.ts`。生产构建输出隔离到 `output/turntable-yaml-build`；最初源码交付不覆盖现场静态资源、不启动硬件；用户于2026-10-26追加授权打包，最新源码和重新构建前端已纳入0.1.4安装包，详见 desktop_app.md。
 
-## 本轮全项目审查修复（2026-12-13）
+## 本轮全项目审查修复（2026-12-23）
 
 恢复与历史接口现在会校验文件名、内部 ID、运行 ID 和必要结构。原始日志不可读、身份不一致或结构损坏时返回 `503`，不会静默当作空历史，也不会继续删除或覆盖不确定的记录。相关错误由 Web 层转换为明确的存储不可用响应，调用方应保留原文件并等待维护或重试。
 
@@ -85,7 +85,11 @@
 
 四路收样保护使用 DeviceManager 中已注册、启用且绑定模式不是 `unbound` 的全部注射泵。每次运动前逐台读取并确认空闲，任一泵缺失、失联或读取失败都会阻止收样动作。普通引导批次仍只检查本批显式参与端。
 
-前端 `GuidedEntryPage`、`MultiFeedPage`、历史页和 Campaign 页均使用请求代次或运行身份核对，迟到响应不会覆盖当前页面。两个引导入口继续共享部分表单工具，较大的组件拆分和统一异步请求管理留作后续设计。
+前端 `GuidedEntryPage`、`ExperimentWizardPage`、历史页和 Campaign 页均使用请求代次或运行身份核对，迟到响应不会覆盖当前页面。引导式实验只有一个向导实现，标准引导、多路进料和旧双路时序通过模式参数选择请求模型。
+
+预充按循环先并行吸液、再并行排液。`syringe_pair.aspirate` 和 `syringe_pair.dispense` 由 `StepExecutor` 协调，各路仍通过原同步注射泵控制器完成命令与读回，一路失败会停止全部参与泵并保留未确认停止状态。API 兼容入口保留，但当前批次筛选、来源判断和历史字段由 `/api/guided` 提供共享实现，避免两个路由各自读取私有批次表。
+
+前端构建按路由和大型依赖拆分，CodeMirror、YAML、ECharts 和 Element Plus 组件不会合并到首屏单一大包。生产构建的最大 JavaScript chunk 低于 400 kB，`chunkSizeWarningLimit` 保留为 400 kB 用于后续回归提示；图片素材仍按原始资源体积管理，未在本轮改写。
 
 面向人类开发者与维护者。  
 如果你是 AI / 自动化协作者，请先读 [../context/PROJECT_CONTEXT.md](../context/PROJECT_CONTEXT.md)。
@@ -135,8 +139,7 @@ Vue 前端
 - `/control`
 - `/experiment`
 - `/experiment/editor`
-- `/experiment/batch`（引导式实验首页及历史）
-- `/experiment/batch/multi`（新建实验及分组进料进度）
+- `/experiment/batch`（统一引导式实验首页、向导、运行进度及历史）
 - `/experiment/batch/timing`（时序模拟）
 - `/experiment/batch/template`
 - `/campaigns`
@@ -649,13 +652,13 @@ PPTX 和组会展示材料属于仓库外产物，应存放在独立汇报目录
 
 GET `/api/guided/current`、`/api/guided/batches`、`/api/guided/{batch_id}` 返回状态、当前组、进度和单组 run_id/sample_id。POST `/{batch_id}/pause|resume|stop` 控制整批；stop 的 success=false 代表清理或保存未确认成功。逐组收取自动执行，没有换瓶确认接口或等待步骤。
 
-双泵排液使用 syringe_pair.dispense，协调位于 StepExecutor 上层，每台同步 Controller 保持原锁与所有权。两路并行下发后分别监督完成，一路失败即停止两路；对整个双泵步骤执行暂停边界语义，不保证硬件同步触发。生成流程显式吸取本组剂量，正式进料不隐式回零；每批通过明确确认的预充入口依次执行已有 syringe_pump.initialize，确认完成及可信零位后才吸排预充液。
+双泵吸液与排液使用 `syringe_pair.aspirate` / `syringe_pair.dispense`，协调位于 StepExecutor 上层，每台同步 Controller 保持原锁与所有权。两路并行下发后分别监督完成，一路失败即停止两路；对整个并行步骤执行暂停边界语义，不保证硬件同步触发。生成流程显式吸取本组剂量，正式进料不隐式回零；每批通过明确确认的预充入口依次执行已有 syringe_pump.initialize，确认完成及可信零位后，预充按循环先并行吸液、再并行排液。
 
 微波停止后使用 microwave_temperature_below，material_temperature 必须为有效非负有限数字且 ≤100℃，同时要求 fault_code=0、status_confirmed=true、control_active=false、output_active=false、stop_confirmed=true，read_ok 不得显式为 false；温度或停止状态未知、控制仍开启均不放行。收取前重复此检查，再切换产物出口及抽液。通道四排液使用 FLOW_MODE 及软件定时停泵，通道三清洗进液保留 TIME_QUANTITY、pump_complete 和显式 stop_channel；理论流量不冒充实际排空传感器。
 
 启动前将完整 recipes 与请求快照单独保存至 output/guided_batches/plans/{batch_id}.json，GET /api/guided/{batch_id}/plan 可读取；单组 metadata.recipe_file 指向该快照，recipe_group 指明组号。批次 JSON 原子保存至 output/guided_batches，保存完整请求、组状态、当前步骤、run_id/sample_id 和 persistence_status；单组继续使用原实验历史及样品记录。保存失败不启动下一组，cleanup_pending 保留不确定停机的占用。服务重启后没有 live runner 的非终态或待清理记录标记 interrupted/recovery_required，所有实验启动入口均阻断。POST `/{batch_id}/acknowledge-interrupted` 需 devices_stopped_confirmed=true，人工确认后解除锁定但不续跑。
 
-前端仅在显式按钮操作时发控制请求；定时读取状态及页面/WebSocket生命周期不启动或停止硬件。Campaign/planner 无自动连接。软件验证不替代设备验收。 BatchExperimentPage 启动成功或首次恢复批次时切换到集中进度视图，复用每 2 秒 GET /current；完成组数取 groups 的 completed 状态，当前动作由可选 progress.activity 展示；旧记录沿用 step_label。各组待执行条件取批次 request 快照，执行结果取 groups；整批用时取顶层 `elapsed_seconds`，由批次单调时钟从启动计至最终清理结束，包含暂停，终态冻结并随检查点保存。`progress.elapsed` 仍为各引擎运行用时，转盘编排不会影响整批计时；缺少 `elapsed_seconds` 的旧记录显示“未记录”，不以墙上时钟或当前组用时推算。读取失败保留最后状态并提示过期，不触发控制请求。
+前端仅在显式按钮操作时发控制请求；定时读取状态及页面/WebSocket生命周期不启动或停止硬件。Campaign/planner 无自动连接。软件验证不替代设备验收。 `ExperimentWizardPage` 启动成功或首次恢复批次时切换到集中进度视图，复用每 2 秒 GET /current；完成组数取 groups 的 completed 状态，当前动作由可选 progress.activity 展示；旧记录沿用 step_label。各组待执行条件取批次 request 快照，执行结果取 groups；整批用时取顶层 `elapsed_seconds`，由批次单调时钟从启动计至最终清理结束，包含暂停，终态冻结并随检查点保存。`progress.elapsed` 仍为各引擎运行用时，转盘编排不会影响整批计时；缺少 `elapsed_seconds` 的旧记录显示“未记录”，不以墙上时钟或当前组用时推算。读取失败保留最后状态并提示过期，不触发控制请求。
 
 
 ### 引导式转盘编排
@@ -799,6 +802,8 @@ DeviceConnectionControls 统一连接按钮，利用页面提供的批量运行�
 
 状态包括 `read_ok/read_at/read_error`、坐标和原始速度/输入值、工作状态、`busy`、`stop_confirmed`、`homed`、`motion_blocked` 及动作结果。`connection_error` 保留连接失败原因，自动资源清理与未连接状态读取不清除，成功连接或明确断开后清除；原始错误进入日志。控制视图按实际读数时间保留 6 秒有效期，监测视图保留 15 秒；状态失效不发送停止。运动结果未知或停止未确认时禁止新动作，已连接的停止入口继续可用。协议字节序、默认禁用项、桌面配置更新和实机验收见 [转盘接入说明](turntable_integration.md)。
 
+2026-12-23 故障经验：转盘从始至终未运动，坐标保持0、速度为0、`busy=false`，但一次目标为当前位置0的绝对定位动作因控制器持续返回`reset`被记录为“控制器复位，运动结果未知；停止未确认”。旧逻辑将带动作记录的复位状态统一视为未知结果，未区分目标已在当前位置且未观察到运动。现对旋转轴增加无运动完成判定，条件为目标等于当前位置、速度为0、设备不忙且未观察到运动；移动平台仍保留人工零点确认规则。遇到此类状态应核对动作记录、坐标、速度和`busy`，不得仅凭坐标清除保护，也不得连续重发定位或停止指令。真实设备状态仍须现场观察。
+
 
 ### 恒速率托管与引导参数（2026-11-16）
 
@@ -835,7 +840,7 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 `GET /api/test-automation/feed-window` 接收 `lane`（A/B/C/D）、`volume`（mL）、`speed`（Hz）、`hold`（分钟）和 `margin`（秒）及可选的 `timeout`（秒，默认 120，与批次 syringe_timeout 一致），仅计算可选窗口。按初始化后模式 0 的全行程步数、该端配置容量及驱动的取整方式换算行程。四路页面对各延迟端使用最大剂量和最短保温时长请求窗口，输入提交或依赖变化取得新窗口后自动限制固定值、范围与列表，并合并重复时刻；取消过期查询，等待计算或查询失败时阻止预览。预览与启动仍按每组参数复核，`feed_margin_seconds` 默认为 5；旧双路计划元数据 `hold_feed_window` 保存估算与上限。
 
-`GuidedEntryPage` 统一承载 `/experiment/batch` 首页和 `?view=history` 历史。原 `/experiment/test`、`/experiment/test/multi`、`/experiment/test/timing` 的书签跳转到相应页面。旧双路时序草稿和恢复通过 `source=flex` 保留原表单。新建进入 `MultiFeedPage`，继续使用 `/api/test-automation` 预览和启动。旧批次按原请求类型进入对应的进度页。
+`GuidedEntryPage` 统一承载 `/experiment/batch` 首页和 `?view=history` 历史。原 `/experiment/test`、`/experiment/test/multi`、`/experiment/test/timing` 以及 `/experiment/batch/multi` 只保留兼容重定向。新建和恢复都进入 `ExperimentWizardPage`，通过 `mode=guided|flex` 选择后端请求。旧双路时序通过 `timing=1` 进入同一页面中的兼容模式，继续使用原 `FlexibleRequest` 语义。
 
 入口同时读取 `/api/guided` 与 `/api/test-automation` 下的 `current` 和 `batches`。两个来源的待处理批次分别展示，读取失败时保留可用结果并禁用填写。批次列表按 `batch_id` 去重并按创建时间倒序。详情、快照和导出仍按批次编号读取，复用前再次检查两边的当前状态。新的分组进料草稿使用 `heat.multi-feed-draft.v1`，旧双路时序草稿使用 `heat.test-automation-draft.v1`。替换草稿只写对应的键。前后端组序一致：原条件笛卡尔组合 → 重复次数 → 进液等待时间，未执行组也按该顺序重建。
 
@@ -844,6 +849,6 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 `POST /api/guided/preview`、`/start`、`/prime` 同时接受旧 `GuidedRequest` 和 `GuidedMultiRequest`。后者以 `lanes`（A–D 的非空子集）提供每端 `temperatures`、`volumes_ml`、`speed_hz`、`prime_volume_ml`、`available_ml` 和 `initialization`，以 `reaction_axes` 提供微波温度、保温分钟及按模式可选的升温分钟/功率轴。普通引导不接受 `feed_order` 或 `hold_offsets_seconds`；所有参与端进料完成后升温。单路计划使用单泵 dispense，多路使用已有并行 dispense。共享 `GuidedLane`/`GuidedMultiRequest` 的设备映射及条件校验，分组进料的 `MultiFeedRequest` 继承并增加延迟轴。
 
-`MultiFeedPage` 的 `standardGuided` 模式沿用 `/api/guided`。升温前进料的四路草稿使用 `heat.guided-multi-draft.v1`，早期 A/B 草稿由 `draft=ab` 选择，转换后仍单独保存到 `heat.guided-draft.v1`。转换保留空值、固定/范围/列表条件、微波模式、初始化及共用参数，不继承启动确认或预充资格。历史条件按 `feed_order` 区分进料方式，`lanes` 决定条件行长度及图表目标温度位置。
+`ExperimentWizardPage` 的 `guided` 模式沿用 `/api/guided`，`flex` 模式使用 `MultiFeedRequest`。升温前进料草稿统一保存为 `heat.guided-multi-draft.v1`，分组进料草稿统一保存为 `heat.multi-feed-draft.v1`。早期 A/B 草稿和旧双路时序草稿只在首次打开时转换，分别迁移到统一草稿键，旧键在成功写入后删除。转换保留空值、固定/范围/列表条件、微波模式、初始化、顺序、等待起点及共用参数，不继承启动确认或预充资格。历史条件按 `feed_order` 区分进料方式，`lanes` 决定条件行长度及图表目标温度位置。
 
 搭建式的收样前泵集合取自 DeviceManager 已注册、启用且绑定模式非 `unbound` 的注射泵。同一集合用于连接预检、执行器资源占用和每次收样动作前停泵读回，覆盖新增 C/D，失联不当作停稳。普通引导继续显式传入本批参与端编号。设备驱动、同步串口管理、运动重试和停止语义不变。

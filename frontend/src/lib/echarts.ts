@@ -3,7 +3,7 @@ import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, Ma
 import { init, use, type ECharts } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([BarChart, MarkAreaComponent, MarkLineComponent, DataZoomComponent, LineChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+use([BarChart, MarkAreaComponent, MarkLineComponent, DataZoomComponent, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 export { init }
 export type { ECharts, LineSeriesOption }

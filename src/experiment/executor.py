@@ -1,5 +1,5 @@
 import asyncio
-from asyncio import wait
+from asyncio import FIRST_COMPLETED, gather, wait
 import math
 import time
 
@@ -129,7 +129,7 @@ class StepExecutor:
                 continue
             if step.type.value.startswith("syringe_pump."):
                 ids.add(step.params["device_id"])
-            if step.type == ActionType.SYRINGE_PAIR_DISPENSE:
+            if step.type in (ActionType.SYRINGE_PAIR_ASPIRATE, ActionType.SYRINGE_PAIR_DISPENSE):
                 ids.update(feed["device_id"] for feed in step.params["feeds"])
             if step.wait.type == WaitType.SYRINGE_PUMP_COMPLETE:
                 ids.add(step.wait.device_id)
@@ -362,8 +362,8 @@ class StepExecutor:
             if step.type.value.startswith("turntable."):
                 if not await self._execute_turntable(step):
                     return False
-            elif step.type == ActionType.SYRINGE_PAIR_DISPENSE:
-                if not await self._dispense_pair(step):
+            elif step.type in (ActionType.SYRINGE_PAIR_ASPIRATE, ActionType.SYRINGE_PAIR_DISPENSE):
+                if not await self._syringe_pair(step):
                     return False
             elif step.type.value.startswith("syringe_pump."):
                 if self._should_stop():
@@ -813,13 +813,17 @@ class StepExecutor:
 
         return success
 
-    async def _dispense_pair(self, step):
+    async def _syringe_pair(self, step):
         """Upper-layer coordination; each synchronous controller retains its own lock."""
         abort = False
         children = []
         self._activity_children = children
         tasks = []
         feeds = step.params["feeds"]
+        action_type = (ActionType.SYRINGE_ASPIRATE
+                       if step.type == ActionType.SYRINGE_PAIR_ASPIRATE
+                       else ActionType.SYRINGE_DISPENSE)
+        action_name = action_type.value.split(".", 1)[1]
         if self._should_stop() or await self._wait_for_resume() is None:
             return False
         for feed in feeds:
@@ -831,25 +835,25 @@ class StepExecutor:
             child.set_pause_checker(lambda: False)
             children.append(child)
             tasks.append(asyncio.create_task(child.execute(ExperimentStep(
-                id=step.id + "_" + feed["device_id"], type=ActionType.SYRINGE_DISPENSE,
+                id=step.id + "_" + feed["device_id"], type=action_type,
                 params=feed,
             ))))
         pending = set(tasks)
         success = True
         while pending:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await wait(pending, return_when=FIRST_COMPLETED)
             if any(not task.result() for task in done):
                 abort = True
                 success = False
                 # Stop both immediately, even if the other is still dispatching/finishing.
-                stopped = await asyncio.gather(*(
+                stopped = await gather(*(
                     asyncio.to_thread(self._dm.syringe(feed["device_id"]).stop)
                     for feed in feeds
                 ), return_exceptions=True)
                 if any(result is not True for result in stopped):
-                    self._last_error = "Parallel feed failed; STOP UNCONFIRMED"
+                    self._last_error = f"Parallel syringe {action_name} failed; STOP UNCONFIRMED"
                 break
-        await asyncio.gather(*tasks)
+        await gather(*tasks)
         self.last_device_result = {"device_type": "syringe_pair", "pumps": {
             feed["device_id"]: {"action_result": child.last_device_result,
                                 "final_state": self._dm.syringe(feed["device_id"]).summary()}

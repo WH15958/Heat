@@ -43,6 +43,7 @@ declare module 'vue' {
     ElTabs: typeof import('element-plus/es')['ElTabs']
     ElTag: typeof import('element-plus/es')['ElTag']
     ExperimentGuide: typeof import('./src/components/ExperimentGuide.vue')['default']
+    ExperimentProgressPanel: typeof import('./src/components/ExperimentProgressPanel.vue')['default']
     HeaterControl: typeof import('./src/components/HeaterControl.vue')['default']
     MicrowaveControl: typeof import('./src/components/MicrowaveControl.vue')['default']
     MicrowaveHoldProgress: typeof import('./src/components/MicrowaveHoldProgress.vue')['default']

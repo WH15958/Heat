@@ -18,23 +18,23 @@ export default defineConfig({
   build: {
     outDir: resolve(__dirname, '../src/web/static'),
     emptyOutDir: true,
-    chunkSizeWarningLimit: 550,
+    chunkSizeWarningLimit: 400,
     rollupOptions: {
       output: {
         manualChunks(id) {
           const normalizedId = id.replace(/\\/g, '/')
 
           if (normalizedId.includes('/node_modules/echarts/')) {
-            if (normalizedId.includes('/echarts/charts/')) {
+            if (normalizedId.includes('/echarts/charts/') || normalizedId.includes('/echarts/lib/chart/')) {
               return 'echarts-charts'
             }
-            if (normalizedId.includes('/echarts/components/')) {
+            if (normalizedId.includes('/echarts/components/') || normalizedId.includes('/echarts/lib/component/')) {
               return 'echarts-components'
             }
-            if (normalizedId.includes('/echarts/features/')) {
+            if (normalizedId.includes('/echarts/features/') || normalizedId.includes('/echarts/lib/feature/')) {
               return 'echarts-features'
             }
-            if (normalizedId.includes('/echarts/renderers/')) {
+            if (normalizedId.includes('/echarts/renderers/') || normalizedId.includes('/echarts/lib/renderer/')) {
               return 'echarts-renderers'
             }
             return 'echarts-core'
@@ -66,6 +66,31 @@ export default defineConfig({
 
           if (normalizedId.includes('/node_modules/@floating-ui/')) {
             return 'floating-ui'
+          }
+
+          if (normalizedId.includes('/node_modules/@codemirror/lang-yaml/')) {
+            return 'codemirror-yaml'
+          }
+
+          if (normalizedId.includes('/node_modules/@codemirror/view/')) {
+            return 'codemirror-view'
+          }
+
+          if (normalizedId.includes('/node_modules/@codemirror/state/')) {
+            return 'codemirror-state'
+          }
+
+          if (normalizedId.includes('/node_modules/@codemirror/')
+              || normalizedId.includes('/node_modules/codemirror/')) {
+            return 'codemirror-core'
+          }
+
+          if (normalizedId.includes('/node_modules/@lezer/')) {
+            return 'codemirror-parser'
+          }
+
+          if (normalizedId.includes('/node_modules/yaml/')) {
+            return 'yaml'
           }
 
           if (normalizedId.includes('/node_modules/vue/') || normalizedId.includes('/node_modules/vue-router/')) {

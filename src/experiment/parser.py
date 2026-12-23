@@ -73,7 +73,7 @@ ACTION_MAP = {
 }
 
 ACTION_MAP.update({a.value: a for a in ActionType if a.value.startswith("syringe_pump.")})
-ACTION_MAP.update({a.value: a for a in (ActionType.SYRINGE_PAIR_DISPENSE,)})
+ACTION_MAP.update({a.value: a for a in (ActionType.SYRINGE_PAIR_ASPIRATE, ActionType.SYRINGE_PAIR_DISPENSE)})
 ACTION_MAP.update({a.value: a for a in ActionType if a.value.startswith("turntable.")})
 
 WAIT_MAP = {
@@ -289,21 +289,22 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
                     if heater is None or not heater.min_temperature <= target["target_temperature"] <= heater.max_temperature:
                         raise ValueError("Heater pair target is not a configured heater or is out of range")
 
-        if action_type in (ActionType.SYRINGE_PAIR_DISPENSE,):
+        if action_type in (ActionType.SYRINGE_PAIR_ASPIRATE, ActionType.SYRINGE_PAIR_DISPENSE):
             if on_error != "stop" or enabled is not True:
                 raise ValueError("Coordinated steps must be enabled and require on_error=stop")
-        if action_type == ActionType.SYRINGE_PAIR_DISPENSE:
+        if action_type in (ActionType.SYRINGE_PAIR_ASPIRATE, ActionType.SYRINGE_PAIR_DISPENSE):
             from src.devices.syringe_commands import SyringeCommand
             feeds = params.get("feeds")
             if set(params) != {"feeds"} or not isinstance(feeds, list) or not 2 <= len(feeds) <= 4:
-                raise ValueError("syringe_pair.dispense requires two to four feeds")
+                raise ValueError(f"{action_type.value} requires two to four feeds")
             ids = []
             for feed in feeds:
                 if not isinstance(feed, dict) or not isinstance(feed.get("device_id"), str) or not feed["device_id"].strip():
                     raise ValueError("Each feed requires device_id")
                 if set(feed) - {"device_id", "volume", "unit", "speed", "timeout"}:
                     raise ValueError("Unsupported parallel feed parameter")
-                SyringeCommand.model_validate({"action": "dispense", **{k: v for k, v in feed.items() if k != "device_id"}})
+                action = "aspirate" if action_type == ActionType.SYRINGE_PAIR_ASPIRATE else "dispense"
+                SyringeCommand.model_validate({"action": action, **{k: v for k, v in feed.items() if k != "device_id"}})
                 ids.append(feed["device_id"])
             if len(set(ids)) != len(ids):
                 raise ValueError("Parallel feeds require distinct syringe pumps")

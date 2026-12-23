@@ -124,6 +124,47 @@ def active_batch(batch_id):
     return batch
 
 
+def source_lock():
+    """Return the shared execution lock so compatibility routes use one gate."""
+    return _source_lock
+
+
+def is_flexible_batch(batch):
+    return hasattr(getattr(batch, "spec", None), "feed_order")
+
+
+def is_flexible_record(record):
+    return bool((record.get("request") or {}).get("feed_order"))
+
+
+def current_snapshot(*, flexible):
+    live = [batch for batch in _batches.values()
+            if is_flexible_batch(batch) is flexible
+            and (batch.state.value in ("running", "paused") or batch.cleanup_pending)]
+    if live:
+        return live[-1].snapshot()
+    stored = [record for record in records() if is_flexible_record(record) is flexible]
+    if not stored:
+        return {"state": "idle", "pause_pending": False}
+    if flexible:
+        candidates = [record for record in stored
+                      if record.get("recovery_required") or record.get("cleanup_required")
+                      or record["state"] not in guided.TERMINAL]
+    else:
+        candidates = [record for record in stored if record.get("recovery_required")]
+    latest = max(candidates or stored, key=lambda record: record["created_at"])
+    batch = _batches.get(latest["batch_id"])
+    return batch.snapshot() if batch else latest
+
+
+def history_records(*, flexible):
+    fields = ("batch_id", "experiment_name", "state", "created_at", "total_groups",
+              "cleanup_required", "recovery_required", "persistence_status")
+    return [{key: record.get(key) for key in fields}
+            for record in sorted(records(), key=lambda record: record["created_at"], reverse=True)
+            if is_flexible_record(record) is flexible]
+
+
 @router.post("/preview")
 async def preview(spec: guided.GuidedRequest | guided.GuidedMultiRequest):
     try:
@@ -140,25 +181,12 @@ async def preview(spec: guided.GuidedRequest | guided.GuidedMultiRequest):
 
 @router.get("/current")
 async def current():
-    live = [b for b in _batches.values() if (b.state.value in ("running", "paused") or b.cleanup_pending) and not hasattr(getattr(b, "spec", None), "feed_order")]
-    if live:
-        return live[-1].snapshot()
-    stored = [r for r in records() if not (r.get("request") or {}).get("feed_order")]
-    if not stored:
-        return {"state": "idle", "pause_pending": False}
-    actionable = [r for r in stored if r.get("recovery_required")]
-    latest = max(actionable or stored, key=lambda r: r["created_at"])
-    return _batches[latest["batch_id"]].snapshot() if latest["batch_id"] in _batches else latest
+    return current_snapshot(flexible=False)
 
 
 @router.get("/batches")
 async def history():
-    stored = await asyncio.to_thread(records)
-    fields = ("batch_id", "experiment_name", "state", "created_at", "total_groups",
-              "cleanup_required", "recovery_required", "persistence_status")
-    return [{key: record.get(key) for key in fields}
-            for record in sorted(stored, key=lambda r: r["created_at"], reverse=True)
-            if not (record.get("request") or {}).get("feed_order")]
+    return await asyncio.to_thread(history_records, flexible=False)
 
 
 @router.post("/start")

@@ -6,25 +6,25 @@
 
 ## 按仪器分类
 
-- [加热器 heater1 / heater2](heaters/README.md)
+- [加热器 heater1 / heater2 / heater3 / heater4](heaters/README.md)
 - [蠕动泵 pump1](peristaltic_pump/README.md)
 - [微波仪 microwave1](microwave/README.md)
-- [注射泵 syringe_pump1 / 2](syringe_pump/README.md)
+- [注射泵 syringe_pump1 / 2 / 3 / 4](syringe_pump/README.md)
 - [三通阀阀体 valve1](valve/README.md)
 - [中盛继电器模块](relay/README.md)
 - [四圈接样平台与转盘](collection/README.md)
 - [共用连接件与管材登记](accessories/README.md)：跨仪器共用清单；微波专用图纸与说明已移入微波仪目录。
 
-## 当前资料导航（2026-11-13）
+## 当前资料导航（2026-12-23）
 
 本节与文末缺口表描述当前状态；下方带日期的归档、接入和验收过程保留其历史范围。软件能力以当前代码为准，厂家额定参数以适用原件为准，现场验收以用户确认记录为准。
 
 | 设备 | 当前依据与代码 | 适用边界/验收入口 |
 | --- | --- | --- |
-| heater1 / heater2 | 宇电通信协议 V9.3；新增 [AI-516/516P 操作手册](heaters/%E5%AE%87%E7%94%B5AI-516_516P%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E%E4%B9%A6V9.3.pdf)；`src/devices/heater.py` | Heat2 历史读回 AI-516P，两台整机均为科瑞ZNBC-SCL-T/1000ML；heater1内部控制器型号与两台固件仍待确认；[系统验收](../mvp_system_acceptance_checklist.md) |
+| heater1 / heater2 / heater3 / heater4 | 宇电通信协议 V9.3；新增 [AI-516/516P 操作手册](heaters/%E5%AE%87%E7%94%B5AI-516_516P%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E%E4%B9%A6V9.3.pdf)；`src/devices/heater.py` | Heat2 历史读回 AI-516P；heater1/2整机均为科瑞ZNBC-SCL-T/1000ML；heater3/4已登记配置和只读检查记录，内部控制器型号与各台固件仍待确认；[系统验收](../mvp_system_acceptance_checklist.md) |
 | pump1 | LabSmart 两份 PDF、MODBUS 原始 DOC 与[转换稿](peristaltic_pump/%E5%A4%9A%E9%80%9A%E9%81%93%E8%A0%95%E5%8A%A8%E6%B3%B5MODBUS%E9%80%9A%E4%BF%A1%E5%8D%8F%E8%AE%AE.md)；`src/devices/peristaltic_pump.py` | 写11读13为本机例外；[水测记录](../water_test_acceptance_20261016.md) |
 | microwave1 | MKM-AH1E DOC、出厂报告、[通信转换稿](microwave/%E5%BE%AE%E6%B3%A2%E5%8F%8D%E5%BA%94%E4%BB%AA%E9%80%9A%E4%BF%A1%E5%8D%8F%E8%AE%AE.md)；`src/devices/microwave.py` | 用户确认原表已整理为Markdown；原XLSX不可核验；[专项验收](../microwave_smoke_test.md) |
-| syringe_pump1 / 2 | MSP1-CX 2025.6.4 手册；`src/devices/syringe_pump.py` | 关键协议对应已核对，实机验收另行记录；[专项验收](../syringe_pump_acceptance.md) |
+| syringe_pump1 / 2 / 3 / 4 | MSP1-CX 2025.6.4 手册；`src/devices/syringe_pump.py` | 四台设备已登记配置和编号，关键协议对应已核对，完整实机验收另行记录；[专项验收](../syringe_pump_acceptance.md) |
 | valve1 阀体 | Henyon HY100T3MP12-62 说明书；旧 Bürkert 资料已[归档](archive/README.md) | 2026-11-09用户已确认耐高温阀更换；ACC-007材质已确认PP，整条液路适用条件仍待确认；电源型号按用户要求不记录 |
 | valve1 继电器 | [中盛 V3.0 原件](relay/%E6%95%B0%E5%AD%97%E9%87%8F%E8%BE%93%E5%85%A5%E8%BE%93%E5%87%BA%E7%B3%BB%E5%88%97%E4%BD%BF%E7%94%A8%E6%89%8B%E5%86%8C%28RS485%26RS232%E7%89%88%29.pdf)；`src/devices/relay_valve.py` | 型号已确认ZS-DIO-R-10A-4；现场模式待确认；不以阀体手册代替继电器协议 |
 | turntable1 / collection_platform | CL-01A、YX-HA02C 手册与四圈装配模型；`src/devices/turntable.py`、`src/web/collection_control.py` | 当前已接入四圈手动、引导式和 YAML 接样；[标定与现场边界](../collection_platform_calibration.md)，未宣称72瓶逐一及失联/联动水测通过 |
