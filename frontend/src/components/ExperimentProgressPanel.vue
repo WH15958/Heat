@@ -163,7 +163,11 @@ const totalGroups=computed(()=>Number(props.batch?.total_groups ?? groups.value.
 const completedGroups=computed(()=>groups.value.filter((group:any)=>group.state==='completed').length)
 const progressPercent=computed(()=>totalGroups.value>0?Math.min(100,Math.round(completedGroups.value/totalGroups.value*100)):0)
 const terminalRun=computed(()=>['completed','failed','stopped','interrupted'].includes(props.batch?.state))
-const cleanupUnconfirmed=computed(()=>Boolean(props.batch?.cleanup_pending || props.batch?.cleanup_in_progress || (terminalRun.value && props.batch?.cleanup_required)))
+const cleanupUnconfirmed=computed(()=>Boolean(
+  props.batch?.cleanup_in_progress
+  || (terminalRun.value && props.batch?.cleanup_required)
+  || (props.batch?.cleanup_pending && !props.batch?.recovery_required)
+))
 const computedStateLabel=computed(()=>{
   if(props.readError||props.stale)return '状态未知'
   if(!props.batch)return '读取中'
@@ -174,8 +178,8 @@ const computedStateLabel=computed(()=>{
 const displayStateLabel=computed(()=>props.stateLabel||computedStateLabel.value)
 const statusTone=computed(()=>{
   if(props.stale||props.readError)return 'stale'
-  if(cleanupUnconfirmed.value)return 'cleanup_pending'
   if(props.batch?.recovery_required)return 'interrupted'
+  if(cleanupUnconfirmed.value)return 'cleanup_pending'
   if(props.batch?.persistence_status==='error')return 'failed'
   return props.batch?.state||'unknown'
 })

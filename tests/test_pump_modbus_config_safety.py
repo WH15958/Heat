@@ -187,6 +187,34 @@ def test_pump_status_preserves_zero_valued_direction_and_flow_unit():
     assert channel["flow_unit"] == "UL_MIN"
 
 
+def test_pump_status_clears_cached_channel_when_read_returns_none():
+    pump = Mock()
+    pump.is_connected.return_value = True
+    pump.config.connection_params = {"port": "TEST"}
+    pump.read_channel_status.return_value = SimpleNamespace(
+        running=True,
+        flow_rate=12.5,
+        dispensed_volume=3.0,
+        direction=PumpDirection.CLOCKWISE,
+        flow_unit=FlowUnit.UL_MIN,
+    )
+    manager = _manager_with_pump(pump)
+
+    manager.read_pump_status("pump1")
+    pump.read_channel_status.return_value = None
+    channel = manager.read_pump_status("pump1")["channels"]["1"]
+
+    assert channel == {
+        "running": None,
+        "run_status": "UNKNOWN",
+        "flow_rate": None,
+        "volume": None,
+        "direction": None,
+        "flow_unit": None,
+        "read_ok": False,
+    }
+
+
 def test_device_list_exposes_configured_pump_channel_limits():
     pump = Mock()
     pump.is_connected.return_value = False

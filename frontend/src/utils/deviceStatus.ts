@@ -16,8 +16,18 @@ const unknown: DeviceStatus = { label: '状态未知', tone: 'warning', connecti
 const online: DeviceStatus = { label: '在线', tone: 'success' }
 const running: DeviceStatus = { label: '运行中', tone: 'success' }
 
+export function deviceUnavailable(error?: unknown): DeviceStatus {
+  const detail = typeof error === 'string' && error ? ` ${error}` : ''
+  return {
+    label: '设备关闭',
+    tone: 'warning',
+    readFailed: true,
+    hint: `未收到设备响应，可能已关闭或通信中断。${detail}`,
+  }
+}
+
 function readFailure(error: string): DeviceStatus {
-  return { ...unknown, label: error === 'read_timeout' ? '读取超时' : '读取失败', readFailed: true }
+  return deviceUnavailable(error)
 }
 
 function actionIssue(result?: string): DeviceStatus | undefined {
@@ -131,6 +141,17 @@ export function describeValve(connected: boolean, readOk?: boolean, relay?: bool
 // Full live frames omit disconnected serial devices; controller snapshots have an explicit flag.
 export function sampleConnected(sample?: object | null) {
   return !!sample && (!('connected' in sample) || sample.connected === true)
+}
+
+export function sampleCommunicationFailure(sample?: object | null) {
+  if (!sample || typeof sample !== 'object') return false
+  const state = sample as Record<string, any>
+  if (typeof state.error === 'string' && state.error) return true
+  if (typeof state.read_error === 'string' && state.read_error) return true
+  const channels = state.channels && typeof state.channels === 'object'
+    ? Object.values(state.channels) as Array<Record<string, any>>
+    : []
+  return channels.length > 0 && channels.every(channel => channel.read_ok === false)
 }
 
 export function summarizeConnections(members: { online: boolean; status: DeviceStatus }[], stale: boolean) {

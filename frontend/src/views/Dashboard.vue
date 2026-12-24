@@ -217,7 +217,7 @@ import { devicesApi } from '../api/devices'
 import { useWebSocket, type HeaterRealtimeData, type PumpRealtimeData, type PumpChannelData, type MicrowaveRealtimeData } from '../composables/useWebSocket'
 import type { SyringeState } from '../api/syringePumps'
 import { turntableResult, turntableWorkState, type TurntableState } from '../api/turntables'
-import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, sampleConnected, summarizeConnections, summarizeStatuses, syringeReadings, type DeviceStatus } from '../utils/deviceStatus'
+import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, deviceUnavailable, sampleCommunicationFailure, sampleConnected, summarizeConnections, summarizeStatuses, syringeReadings, type DeviceStatus } from '../utils/deviceStatus'
 import { MONITOR_FRESHNESS_MS } from '../utils/monitorHistory'
 import pumpArtwork from '../assets/theme/pump.webp'
 import syringePumpArtwork from '../assets/theme/syringe-pump.webp'
@@ -275,15 +275,20 @@ const dashboardDevices = computed(() => {
       const live = liveDevices[id]
       const config = registered[id]
       const configured = (kind !== 'syringe_pumps' && kind !== 'turntables') || (live && 'configured' in live ? live.configured : config?.configured) !== false
-      const online = configured && wsConnected.value && sampleConnected(live)
+      const communicationFailure = sampleCommunicationFailure(live)
+      const online = configured && wsConnected.value && sampleConnected(live) && !communicationFailure
       const needsReadFlag = kind === 'syringe_pumps' || kind === 'turntables' || kind === 'valves'
       const readFailed = live && (('error' in live && live.error) || (needsReadFlag && (!('read_ok' in live) || live.read_ok !== true)))
       const turntableReadAt = live && 'read_at' in live ? Date.parse(live.read_at || '') : NaN
       const turntableStale = kind === 'turntables' && (!Number.isFinite(turntableReadAt) || clock.value - turntableReadAt >= MONITOR_FRESHNESS_MS)
       let status: DeviceStatus
       if (!configured) status = { label: '待配置', tone: 'warning' }
+      else if (waitingForData.value && !live && config?.connected !== false) status = deviceUnavailable('尚未收到首帧设备状态')
       else if (!wsConnected.value) status = { label: '状态未知', tone: 'warning' }
-      else if (!online) status = { label: '未连接', tone: 'info' }
+      else if (!online) {
+        const failureDetail = (live as any)?.error || (live as any)?.read_error
+        status = communicationFailure ? deviceUnavailable(failureDetail) : { label: '未连接', tone: 'info' }
+      }
       else if (turntableStale && !readFailed) status = { label: '状态未知', tone: 'warning', connectionPending: true }
       else switch (kind) {
         case 'heaters': status = describeHeater(online, data?.heaters[id]); break
@@ -499,11 +504,12 @@ function initCharts() {
 }
 
 onMounted(async () => {
+  const registryRequest = refreshRegisteredDevices()
   clockTimer = setInterval(() => { clock.value = Date.now(); if (following.value) windowEnd.value = clock.value; updateWindows() }, 1000)
   await nextTick()
   initCharts()
   renderCharts()
-  void refreshRegisteredDevices().then(renderCharts)
+  void registryRequest.then(renderCharts)
 
   resizeObserver = new ResizeObserver(handleResize)
   if (heaterTempChartRef.value) resizeObserver.observe(heaterTempChartRef.value)

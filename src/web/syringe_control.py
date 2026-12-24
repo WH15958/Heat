@@ -47,6 +47,27 @@ class SyringeController:
                     "stop_confirmed": d.stop_confirmed,
                     "events": list(self.events[-30:]), **d.snapshot}
 
+    def summary_nonblocking(self):
+        """Return the cached summary without waiting for an in-flight serial read."""
+        if self.lock.acquire(blocking=False):
+            try:
+                return self.summary()
+            finally:
+                self.lock.release()
+        d = self.device
+        binding = vars(self.binding) if self.binding else {}
+        return {"device_id": self.config.device_id, "name": self.config.name,
+                "connected": d.is_connected(),
+                "configured": bool(self.config.connection.port or self.config.connection.binding.serial_number),
+                "connection_port": binding.get("resolved_port"), **binding,
+                "capacity_ml": self.config.capacity_ml, "valve_type": self.config.valve_type,
+                "address": self.config.connection.address, "protocol": self.config.protocol,
+                "microstep": d.mode, "orientation": d.orientation,
+                "owner": "experiment" if self.owner else None,
+                "action": {k: v for k, v in (d.action or {}).items() if k != "deadline"},
+                "stop_confirmed": d.stop_confirmed, "read_ok": False,
+                "read_error": "状态读取中"}
+
     def connect(self):
         with self.lock:
             self.refresh_binding()

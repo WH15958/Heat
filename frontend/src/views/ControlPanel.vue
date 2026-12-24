@@ -102,7 +102,7 @@ import { syringeApi, type SyringeState } from '../api/syringePumps'
 import TurntableGroup from '../components/TurntableGroup.vue'
 import { turntableApi, type TurntableState } from '../api/turntables'
 import { createConnectionBatch, connectionBatchKey, type ConnectionTarget } from '../composables/connectionBatch'
-import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, sampleConnected, summarizeConnections, summarizeStatuses, type DeviceStatus } from '../utils/deviceStatus'
+import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, deviceUnavailable, sampleCommunicationFailure, sampleConnected, summarizeConnections, summarizeStatuses, type DeviceStatus } from '../utils/deviceStatus'
 import { normalizeTubeSegmentLengths } from '../utils/pumpCalculations'
 import { confirmationEpochKey, usePendingConfirmation } from '../composables/pendingConfirmation'
 import { createDemoRegistry, isOfflineDemo } from '../composables/demoDevices'
@@ -192,7 +192,8 @@ async function connectAll() {
 
 const STORAGE_KEY = 'heat_control_params'
 
-const { data: realtimeData, fresh: wsConnected } = useWebSocket({ enabled: !demo })
+const { data: realtimeData, fresh: wsConnected, monitorState: wsMonitorState } = useWebSocket({ enabled: !demo })
+const monitorState = wsMonitorState || computed(() => wsConnected.value ? 'live' : 'connecting')
 watch(realtimeData, payload => {
   // A one-off read must not resurface after a newer live frame expires.
   for (const id of Object.keys(microwaveSnapshots)) delete microwaveSnapshots[id]
@@ -319,7 +320,12 @@ const syringeDevices = ref<Record<string, SyringeState>>({})
 const turntableDevices = ref<Record<string, TurntableState>>({})
 // Only the presentation follows sample availability. Keep the actual connection for safe stop/disconnect.
 function displayOnline(connected: boolean, sample?: object | null) {
-  return connected && (!wsConnected.value || sampleConnected(sample))
+  return connected && (!wsConnected.value || (sampleConnected(sample) && !sampleCommunicationFailure(sample)))
+}
+function provisionalStatus(connected: boolean, status: DeviceStatus, sample?: object | null) {
+  return connected && !sample && ['connecting', 'waiting'].includes(monitorState.value)
+    ? deviceUnavailable('尚未收到首帧设备状态')
+    : status
 }
 const controlDeviceEntries = computed(() => {
   const live = wsConnected.value ? realtimeData.value : null
@@ -328,28 +334,32 @@ const controlDeviceEntries = computed(() => {
     ...Object.entries(valves).map(([id, device]) => {
       const sample = live?.valves?.[id]
       const online = displayOnline(device.connected, sample)
-      return entry(`valve:${id}`, online, describeValve(online, sample?.read_ok, sample?.relay_energized))
+      const statusConnected = sampleCommunicationFailure(sample) ? device.connected : online
+      return entry(`valve:${id}`, online, provisionalStatus(device.connected, describeValve(statusConnected, sample?.read_ok, sample?.relay_energized), sample))
     }),
     ...Object.entries(devices.heaters).map(([id, device]) => {
       const sample = live?.heaters?.[id]
       const online = displayOnline(device.connected, sample)
-      const status = describeHeater(online, sample)
-      return entry(`heater:${id}`, online, device.disconnectFailed ? { ...status, label: '停止未确认', tone: 'danger' } : status)
+      const statusConnected = sampleCommunicationFailure(sample) ? device.connected : online
+      const status = describeHeater(statusConnected, sample)
+      return entry(`heater:${id}`, online, device.disconnectFailed ? { ...status, label: '停止未确认', tone: 'danger' } : provisionalStatus(device.connected, status, sample))
     }),
     ...Object.entries(devices.pumps).map(([id, device]) => {
       const sample = live?.pumps?.[id]
       const online = displayOnline(device.connected, sample)
-      return entry(`pump:${id}`, online, describePump(online, sample))
+      const statusConnected = sampleCommunicationFailure(sample) ? device.connected : online
+      return entry(`pump:${id}`, online, provisionalStatus(device.connected, describePump(statusConnected, sample), sample))
     }),
     ...Object.entries(devices.microwaves).map(([id, device]) => {
       const sample = microwaveStatus(id)
       const online = displayOnline(device.connected, sample)
-      return entry(`microwave:${id}`, online, describeMicrowave(online, sample))
+      const statusConnected = sampleCommunicationFailure(sample) ? device.connected : online
+      return entry(`microwave:${id}`, online, provisionalStatus(device.connected, describeMicrowave(statusConnected, sample), sample))
     }),
     ...Object.entries(syringeDevices.value).map(([id, device]) => entry(`syringe:${id}`,
-      displayOnline(device.connected && device.configured !== false, live?.syringe_pumps?.[id]), describeSyringe(device))),
+      displayOnline(device.connected && device.configured !== false, live?.syringe_pumps?.[id]), provisionalStatus(device.connected, describeSyringe(device), live?.syringe_pumps?.[id]))),
     ...Object.entries(turntableDevices.value).map(([id, device]) => entry(`turntable:${id}`,
-      displayOnline(device.connected && device.configured !== false, live?.turntables?.[id]), describeTurntable(device))),
+      displayOnline(device.connected && device.configured !== false, live?.turntables?.[id]), provisionalStatus(device.connected, describeTurntable(device), live?.turntables?.[id]))),
   ]
 })
 function controlStatus(key: string) {

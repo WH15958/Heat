@@ -95,7 +95,7 @@ test('new experiment replaces only a confirmed multi-feed draft and opens the un
   p.state.checkDraft();assert.equal(p.state.drafts.value.length,4)
   await p.state.create();assert.equal(p.stored.size,4);assert.equal(p.route.path,'/experiment/batch')
   p.confirm();await p.state.create();assert.equal(p.stored.size,3);assert.ok(!p.stored.has(multiFeed.multiDraftKey))
-   assert.equal(p.route.path,'/experiment/batch');assert.equal(p.route.query.mode,'flex')
+   assert.equal(p.route.path,'/experiment/batch');assert.equal(p.route.query.mode,'flex');assert.equal(p.route.query.draft,'multi')
  }finally{p.dispose()}
 })
 

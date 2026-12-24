@@ -213,6 +213,28 @@ class TurntableController:
                                if k not in ("deadline", "saw_homing", "saw_running", "stop_attempted", "motion_action")} or None,
                     **self.snapshot_version()}
 
+    def summary_nonblocking(self):
+        """Return the cached summary without waiting for an in-flight serial read."""
+        if self.lock.acquire(blocking=False):
+            try:
+                return self.summary()
+            finally:
+                self.lock.release()
+        binding = vars(self.binding) if self.binding else {}
+        return {"device_id": self.config.device_id, "name": self.config.name,
+                "configured": bool(self.config.connection.port or self.config.connection.binding.mode == "fingerprint"),
+                "connected": self.device.is_connected(),
+                "connection_error": getattr(self.device, "connection_error", None),
+                "connection_port": binding.get("resolved_port"), **binding,
+                "collection_axis": getattr(self.config, "collection_axis", "legacy"),
+                "collection_peer": getattr(self.config, "collection_peer", ""),
+                "read_ok": False, "read_error": "状态读取中",
+                "stop_confirmed": self.stop_confirmed,
+                "motion_blocked": self._requires_stop or self._stability_pending or bool(self.stopping),
+                "action": {k: v for k, v in (self.action or {}).items()
+                           if k not in ("deadline", "saw_homing", "saw_running", "stop_attempted", "motion_action")} or None,
+                "state_session": self._state_session, "state_revision": self._state_revision}
+
     def connect(self, owner=None):
         with self.lock:
             self._check_owner(owner)

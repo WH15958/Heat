@@ -7,13 +7,14 @@ import * as history from '../src/utils/monitorHistory'
 function dashboard() {
   const data = vue.ref<any>({ heaters: {}, pumps: {}, microwaves: {}, valves: {}, turntables: {}, syringe_pumps: {} })
   const fresh = vue.ref(true)
+  const monitorState = vue.ref('live')
   const monitorHistory = history.createMonitorHistory()
   const p = view('views/Dashboard.vue', {
     '../lib/echarts': {}, '../composables/useDashboardDemo': {}, '../composables/demoDevices': { isOfflineDemo: false },
     '../api/devices': {}, '../api/turntables': {}, '../utils/monitorHistory': history,
-    '../composables/useWebSocket': { useWebSocket: () => ({ monitorData: data, monitorFresh: fresh, monitorState: vue.ref('live'), monitorHistory }) },
+    '../composables/useWebSocket': { useWebSocket: () => ({ monitorData: data, monitorFresh: fresh, monitorState, monitorHistory }) },
   })
-  return { ...p, data, fresh, monitorHistory }
+  return { ...p, data, fresh, monitorState, monitorHistory }
 }
 
 const waiting = { configured: true, connected: true, read_ok: true, fault_code: 7, busy: false, position_trusted: false, position: 0, action: {} }
@@ -28,8 +29,8 @@ test('dashboard strip reports only fresh device connections, not stale registry 
     p.data.value.heaters.a = { run_status: 'STOP' }
     assert.equal(group('heaters').connectionLabel, '1 / 2 已连接')
     p.data.value.pumps.p = { error: 'read_timeout' }
-    assert.equal(group('pumps').connectionLabel, '连接待确认')
-    assert.equal(group('pumps').attention[0].label, '读取超时')
+    assert.equal(group('pumps').connectionLabel, '未连接')
+    assert.equal(group('pumps').attention[0].label, '设备关闭')
     p.data.value.pumps.p = { channels: { 1: { read_ok: true, running: false } } }
     assert.equal(group('pumps').connectionLabel, '已连接')
     p.data.value.pumps.p.connected = false
@@ -37,6 +38,18 @@ test('dashboard strip reports only fresh device connections, not stale registry 
     p.fresh.value = false
     assert.equal(group('heaters').connectedCount, 0)
     assert.doesNotMatch(group('pumps').connectionLabel, /已连接/)
+  } finally { p.dispose() }
+})
+
+test('registered devices show closed immediately while the first telemetry frame is pending', () => {
+  const p = dashboard()
+  try {
+    p.state.registeredDevices.value = { pumps: { p: { connected: true } } }
+    p.monitorState.value = 'waiting'
+    assert.equal(p.state.deviceInfo('pumps', 'p').status.label, '设备关闭')
+    p.monitorState.value = 'live'
+    p.data.value.pumps.p = { channels: { 1: { read_ok: true, running: false } } }
+    assert.equal(p.state.deviceInfo('pumps', 'p').status.label, '在线')
   } finally { p.dispose() }
 })
 
@@ -73,9 +86,9 @@ test('a microwave read timeout retains only historical temperature and never dia
     p.monitorHistory.lastMicrowaves.m = { material_temperature: 45 }
     p.data.value.microwaves.m = { error: 'read_timeout', stop_confirmed: true, power_percent: 0 }
     const m = () => p.state.dashboardMicrowaves.value.m
-    assert.equal(m().status.label, '读取超时')
-    assert.match(m().status.hint, /电源开关.*通信线/)
-    assert.equal(m().connected, true)
+    assert.equal(m().status.label, '设备关闭')
+    assert.match(m().status.hint, /关闭或通信中断/)
+    assert.equal(m().connected, false)
     assert.equal(m().material_temperature, 45)
     assert.equal(m().power_percent, undefined)
     assert.match(p.state.dataStatusLabel.value, /1 台读取异常/)
@@ -175,7 +188,7 @@ test('uncertain position, ownership and stop requests are not ready or verified 
   assert.equal(describeSyringe({ ...state, owner: 'experiment' }).label, '实验占用')
   assert.equal(describeSyringe({ ...state, action: { result: 'stopped' }, stop_confirmed: false }).label, '停止未确认')
   assert.equal(describeSyringe({ ...state, action: { result: 'stopped' }, stop_confirmed: true }).label, '已确认停止')
-  assert.equal(describeSyringe({ ...state, read_ok: false, read_error: 'read_timeout' }).label, '读取超时')
+  assert.equal(describeSyringe({ ...state, read_ok: false, read_error: 'read_timeout' }).label, '设备关闭')
   assert.equal(syringeReadings({ ...state, position: null }).positionText, '未知')
   assert.equal(syringeReadings({ ...state, read_ok: false }).volumeText, '未知')
   assert.equal(syringeReadings({ ...state, fault_code: 7 }).volumeText, '未知')

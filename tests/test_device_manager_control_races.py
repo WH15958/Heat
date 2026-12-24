@@ -112,6 +112,103 @@ class _ObservedLock:
         self.release()
 
 
+class _BlockingPumpStatus:
+    def __init__(self):
+        self.config = SimpleNamespace(
+            device_id="pump1",
+            connection_params={"port": "FAKE"},
+        )
+        self.first_read_entered = threading.Event()
+        self.second_read_entered = threading.Event()
+        self.release_first_read = threading.Event()
+        self._state_lock = threading.Lock()
+        self.active_reads = 0
+        self.max_active_reads = 0
+
+    def is_connected(self):
+        return True
+
+    def read_channel_status(self, _channel):
+        if threading.current_thread().name == "pump-status-second":
+            self.second_read_entered.set()
+        with self._state_lock:
+            self.active_reads += 1
+            self.max_active_reads = max(self.max_active_reads, self.active_reads)
+        try:
+            if not self.first_read_entered.is_set():
+                self.first_read_entered.set()
+                assert self.release_first_read.wait(timeout=2)
+            return SimpleNamespace(
+                running=False,
+                flow_rate=0.0,
+                dispensed_volume=0.0,
+                direction=None,
+                flow_unit=None,
+                run_status=None,
+            )
+        finally:
+            with self._state_lock:
+                self.active_reads -= 1
+
+
+def test_pump_status_reads_share_control_lock_and_do_not_overlap():
+    from src.web.device_manager import DeviceManager
+
+    dm = DeviceManager()
+    pump = _BlockingPumpStatus()
+    dm._pumps["pump1"] = pump
+    dm._pump_locks["pump1"] = threading.Lock()
+    results = []
+
+    first = threading.Thread(target=lambda: results.append(dm.read_pump_status("pump1")))
+    second = threading.Thread(
+        target=lambda: results.append(dm.read_pump_status("pump1")),
+        name="pump-status-second",
+    )
+    first.start()
+    assert pump.first_read_entered.wait(timeout=1)
+    second.start()
+    assert not pump.second_read_entered.wait(timeout=0.1)
+    assert pump.max_active_reads == 1
+
+    pump.release_first_read.set()
+    first.join(timeout=1)
+    second.join(timeout=1)
+    assert not first.is_alive() and not second.is_alive()
+    assert len(results) == 2
+    assert pump.max_active_reads == 1
+
+
+def test_pump_status_read_yields_to_a_new_stop_request():
+    from src.web.device_manager import DeviceManager
+
+    dm = DeviceManager()
+    pump = _BlockingPumpStatus()
+    dm._pumps["pump1"] = pump
+    dm._pump_locks["pump1"] = threading.Lock()
+    errors = []
+
+    def read_status():
+        try:
+            dm.read_pump_status("pump1")
+        except Exception as exc:
+            errors.append(exc)
+
+    reader = threading.Thread(
+        target=read_status,
+    )
+    reader.start()
+    assert pump.first_read_entered.wait(timeout=1)
+    dm._request_pump_abort("pump1")
+    pump.release_first_read.set()
+    reader.join(timeout=1)
+
+    assert not reader.is_alive()
+    assert [str(error) for error in errors] == [
+        "Pump status read cancelled by stop request"
+    ]
+
+
 @pytest.mark.parametrize(
     ("device_type", "disconnect_name", "stop_name", "store_name", "generation_name"),
     [

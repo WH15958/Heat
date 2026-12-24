@@ -657,42 +657,29 @@ class DeviceManager:
         pump = self._pumps.get(device_id)
         if pump is None:
             raise ValueError(f"Pump not found: {device_id}")
-        if not pump.is_connected():
-            raise IOError("Device not connected")
+        # Status snapshots issue many Modbus requests. Serialize them with
+        # starts/stops so monitor reads cannot interleave on the pump's serial
+        # resource or produce a mixed snapshot.
+        start_generation = self._pump_generation(device_id)
+        with self._pump_control_lock(device_id):
+            if self._pump_generation(device_id) != start_generation:
+                raise RuntimeError("Pump status read cancelled by stop request")
+            if not pump.is_connected():
+                raise IOError("Device not connected")
 
-        if device_id not in self._pump_channel_cache:
-            self._pump_channel_cache[device_id] = {}
-            for ch in range(1, 5):
-                self._pump_channel_cache[device_id][str(ch)] = {
-                    "running": False,
-                    "flow_rate": 0.0,
-                    "volume": 0.0,
-                    "direction": None,
-                }
-
-        for ch in range(1, 5):
-            read_ok = False
-            try:
-                ch_data = pump.read_channel_status(ch)
-                if ch_data is not None:
+            if device_id not in self._pump_channel_cache:
+                self._pump_channel_cache[device_id] = {}
+                for ch in range(1, 5):
                     self._pump_channel_cache[device_id][str(ch)] = {
-                        "running": ch_data.running,
-                        "run_status": getattr(
-                            getattr(ch_data, "run_status", None), "name",
-                            "START" if ch_data.running else "STOP",
-                        ),
-                        "flow_rate": ch_data.flow_rate,
-                        "volume": ch_data.dispensed_volume,
-                        "direction": ch_data.direction.name
-                        if ch_data.direction is not None
-                        else None,
-                        "flow_unit": ch_data.flow_unit.name
-                        if ch_data.flow_unit is not None
-                        else "ML_MIN",
+                        "running": False,
+                        "flow_rate": 0.0,
+                        "volume": 0.0,
+                        "direction": None,
                     }
-                    read_ok = True
-            except Exception as e:
-                logger.warning(f"Pump {device_id} CH{ch} read error: {e}")
+
+            for ch in range(1, 5):
+                if self._pump_generation(device_id) != start_generation:
+                    raise RuntimeError("Pump status read cancelled by stop request")
                 self._pump_channel_cache[device_id][str(ch)] = {
                     "running": None,
                     "run_status": "UNKNOWN",
@@ -701,13 +688,37 @@ class DeviceManager:
                     "direction": None,
                     "flow_unit": None,
                 }
+                read_ok = False
+                try:
+                    ch_data = pump.read_channel_status(ch)
+                    if ch_data is not None:
+                        self._pump_channel_cache[device_id][str(ch)] = {
+                            "running": ch_data.running,
+                            "run_status": getattr(
+                                getattr(ch_data, "run_status", None), "name",
+                                "START" if ch_data.running else "STOP",
+                            ),
+                            "flow_rate": ch_data.flow_rate,
+                            "volume": ch_data.dispensed_volume,
+                            "direction": ch_data.direction.name
+                            if ch_data.direction is not None
+                            else None,
+                            "flow_unit": ch_data.flow_unit.name
+                            if ch_data.flow_unit is not None
+                            else "ML_MIN",
+                        }
+                        read_ok = True
+                except Exception as e:
+                    logger.warning(f"Pump {device_id} CH{ch} read error: {e}")
 
-            self._pump_channel_cache[device_id][str(ch)]["read_ok"] = read_ok
+                self._pump_channel_cache[device_id][str(ch)]["read_ok"] = read_ok
 
-        return self._binding_enriched_payload({
-            "device_id": device_id,
-            "channels": dict(self._pump_channel_cache[device_id]),
-        }, self._pump_bindings.get(device_id), pump.config.connection_params.get("port"))
+            if self._pump_generation(device_id) != start_generation:
+                raise RuntimeError("Pump status read cancelled by stop request")
+            return self._binding_enriched_payload({
+                "device_id": device_id,
+                "channels": dict(self._pump_channel_cache[device_id]),
+            }, self._pump_bindings.get(device_id), pump.config.connection_params.get("port"))
 
     def read_microwave_data(self, device_id: str) -> dict:
         """读取微波仪数据"""
@@ -1097,6 +1108,22 @@ class DeviceManager:
         Returns:
             dict: 设备状态摘要
         """
+        def valve_status_nonblocking(device_id, valve):
+            lock = getattr(valve, "_lock", None)
+            acquired = lock is None or lock.acquire(blocking=False)
+            if acquired:
+                try:
+                    return self.valve_status(device_id)
+                finally:
+                    if lock is not None:
+                        lock.release()
+            return self._binding_enriched_payload({
+                "connected": valve.is_connected(), "status": valve.status.name,
+                "relay_energized": valve.relay_energized, "read_ok": False,
+                "physical_route_confirmed": False,
+                "experiment_owned": device_id in self._valve_owners,
+            }, self._valve_bindings[device_id], valve.config.connection_params.get("port"))
+
         heaters = {}
         for did, h in self._heaters.items():
             heaters[did] = self._binding_enriched_payload({
@@ -1135,10 +1162,10 @@ class DeviceManager:
                     getattr(m.config, "enable_control_writes", False)
                 ),
             }, self._microwave_bindings.get(did), m.config.connection_params.get("port"))
-        return {"valves": {did: self.valve_status(did) for did in self.valves},
+        return {"valves": {did: valve_status_nonblocking(did, valve) for did, valve in self.valves.items()},
                 "heaters": heaters, "pumps": pumps, "microwaves": microwaves,
-                "turntables": {did: c.summary() for did, c in self.turntables.items()},
-                "syringe_pumps": {did: c.summary() for did, c in self.syringe_pumps.items()}}
+                "turntables": {did: c.summary_nonblocking() for did, c in self.turntables.items()},
+                "syringe_pumps": {did: c.summary_nonblocking() for did, c in self.syringe_pumps.items()}}
 
     def _microwave_payload(self, microwave: MicrowaveDevice, data: dict) -> dict:
         device_id = microwave.config.device_id

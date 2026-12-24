@@ -6,6 +6,7 @@ import * as batch from '../src/experiment/batch'
 import * as timing from '../src/experiment/testAutomation'
 import * as history from '../src/experiment/guidedHistory'
 import * as progress from '../src/experiment/guidedProgress'
+import * as labels from '../src/experiment/guidedProgressLabels'
 import * as document from '../src/experiment/document'
 import * as devices from '../src/api/devices'
 
@@ -188,14 +189,30 @@ test('four-feed progress keeps stale readings, cleanup and recovery distinct fro
     data.state='paused';await s.refresh();assert.equal(s.stateLabel.value,'已暂停')
     data.state='completed';data.cleanup_pending=true;await s.refresh()
     assert.equal(s.stateLabel.value,'清理未确认')
-    data.cleanup_pending=false;data.recovery_required=true;await s.refresh()
+    data.cleanup_pending=true;data.cleanup_required=false;data.recovery_required=true;await s.refresh()
     assert.equal(s.stateLabel.value,'等待现场恢复')
-    data.recovery_required=false;await s.refresh();assert.equal(s.artwork.value,'complete')
+    data.cleanup_pending=false;data.recovery_required=false;await s.refresh();assert.equal(s.artwork.value,'complete')
     offline=true;await s.refresh();assert.equal(s.stateLabel.value,'状态未知')
     assert.equal(s.artwork.value,'offline')
     offline=false;await s.refresh();assert.equal(s.stateLabel.value,'已完成')
     assert.equal(s.artwork.value,'complete')
     s.artNow.value=s.artReceived.value+6001
     assert.equal(s.stateLabel.value,'状态未知')
+  } finally {p.dispose()}
+})
+
+test('progress panel does not call a recovery lock unconfirmed cleanup',()=>{
+  const p=view('components/ExperimentProgressPanel.vue',{
+    '../experiment/guidedProgress':progress,
+    '../experiment/multiFeed':multi,
+    '../experiment/guidedProgressLabels':labels,
+  }, {}, {
+    batch:{batch_id:'demo',state:'failed',recovery_required:true,cleanup_pending:true,cleanup_required:false},
+    runId:'demo',
+  })
+  try {
+    assert.equal(p.state.cleanupUnconfirmed.value,false)
+    assert.equal(p.state.computedStateLabel.value,'等待现场恢复')
+    assert.equal(p.state.statusTone.value,'interrupted')
   } finally {p.dispose()}
 })

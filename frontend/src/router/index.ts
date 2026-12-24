@@ -46,6 +46,9 @@ router.beforeEach(async to => {
   const { guidedMultiDraftKey, legacyGuidedDraftKey } = await import('../experiment/multiFeed')
   const { testDraftKey } = await import('../experiment/testAutomation')
   try {
+    // Explicit draft destinations are already normalized by GuidedEntryPage;
+    // keep them on the unified wizard instead of treating them as empty legacy links.
+    if (['ab', 'legacy', 'multi', 'test'].includes(String(to.query.draft || ''))) return
     if (to.query.source === 'flex') {
       if (localStorage.getItem(testDraftKey)) return
     } else if (to.query.draft === 'ab' || localStorage.getItem(guidedMultiDraftKey)) return

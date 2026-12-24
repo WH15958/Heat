@@ -20,6 +20,7 @@ function page() {
   const calls: string[] = []
   const starts: any[][] = []
   const unmount: (() => void)[] = []
+  const monitorState = vue.ref('connecting')
   const registry: any = {
     heaters: { heater2: {}, heater1: {} }, pumps: { pump1: {} }, microwaves: { microwave1: {} },
     syringe_pumps: { syringe_pump1: { configured: true, name: '泵 A' } }, valves: { valve1: {} },
@@ -52,7 +53,7 @@ function page() {
     '../composables/pendingConfirmation': confirmations,
     '../utils/microwaveProgram': program,
     '../utils/pumpCalculations': calculations,
-    '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false), fresh: vue.ref(false) }) },
+    '../composables/useWebSocket': { useWebSocket: () => ({ data: vue.ref(null), connected: vue.ref(false), fresh: vue.ref(false), monitorState }) },
     '../composables/demoDevices': { isOfflineDemo: false, createDemoRegistry: () => ({}) },
     'element-plus': { ElMessage: { error() { notices.push('error') }, success() { notices.push('success') }, info() {} }, ElMessageBox: { confirm: async () => { await behavior.confirm?.() } } },
   }
@@ -67,7 +68,7 @@ function page() {
   state.syringeGroup.value = { update: (item: any) => { state.syringeDevices.value[item.device_id] = item } }
   // Real registry entries always include their ID in syringe status.
   registry.syringe_pumps.syringe_pump1.device_id = 'syringe_pump1'
-  return { state, calls, starts, registry, behavior, notices, unmount: () => unmount.forEach(fn => fn()), dispose: () => scope.stop() }
+  return { state, calls, starts, registry, behavior, notices, monitorState, unmount: () => unmount.forEach(fn => fn()), dispose: () => scope.stop() }
 }
 
 test('connects all five device types serially in stable order using only connection/read APIs', async () => {
@@ -327,7 +328,7 @@ test('control strip and total stop reporting connections when devices disappear 
     assert.equal(pump().connectionLabel, '未连接')
     assert.equal(s.channelStatus('pump1', 1), null)
     s.realtimeData.value.pumps.pump1 = { channels: { 1: { read_ok: false } } }
-    assert.equal(pump().connectionLabel, '连接待确认')
+    assert.equal(pump().connectionLabel, '未连接')
     assert.equal(s.connectionSummary.value.connectedCount, 0)
     s.realtimeData.value.pumps.pump1 = sample
     s.wsConnected.value = false
@@ -341,6 +342,20 @@ test('control strip and total stop reporting connections when devices disappear 
   } finally { p.dispose() }
 })
 
+test('control strip shows closed before the first telemetry frame arrives', () => {
+  const p = page()
+  try {
+    const s = p.state
+    s.applyDeviceData(p.registry)
+    s.devices.pumps.pump1.connected = true
+    assert.equal(s.controlDevices.value.find((g: any) => g.key === 'pump').attention[0].label, '设备关闭')
+    p.monitorState.value = 'live'
+    s.wsConnected.value = true
+    s.realtimeData.value = { heaters: {}, pumps: { pump1: { channels: { 1: { read_ok: true, running: false } } } }, microwaves: {}, valves: {} }
+    assert.equal(s.controlDevices.value.find((g: any) => g.key === 'pump').attention[0], undefined)
+  } finally { p.dispose() }
+})
+
 test('control strip distinguishes setup from device faults and read failures without sending commands', async () => {
   const p = page()
   try {
@@ -350,6 +365,7 @@ test('control strip distinguishes setup from device faults and read failures wit
     s.devices.microwaves.microwave1.connected = true
     s.devices.heaters.heater1.connected = true
     s.devices.pumps.pump1.connected = true
+    p.monitorState.value = 'live'
     s.wsConnected.value = true
     s.realtimeData.value = {
       heaters: { heater1: { error: 'read_timeout' } }, microwaves: { microwave1: { error: 'read_failed' } },
@@ -357,8 +373,8 @@ test('control strip distinguishes setup from device faults and read failures wit
     }
     const label = (key: string) => s.controlDevices.value.find((g: any) => g.key === key).attention[0]?.label
     assert.equal(label('syringe'), '待初始化')
-    assert.equal(label('microwave'), '读取失败')
-    assert.equal(label('heater'), '读取超时')
+    assert.equal(label('microwave'), '设备关闭')
+    assert.equal(label('heater'), '设备关闭')
     assert.equal(label('pump'), '部分通道读取失败')
     s.syringeDevices.value.syringe_pump1.fault_code = 10
     assert.equal(label('syringe'), '故障')

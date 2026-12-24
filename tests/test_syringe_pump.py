@@ -302,6 +302,36 @@ def test_placeholder_and_configuration(tmp_path):
         assert not controller.summary()['connected']
 
 
+def test_summary_nonblocking_does_not_wait_for_a_serial_read_lock(pump):
+    manager = DeviceManager()
+    manager.syringe_pumps['syringe_pump1'] = pump
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_read_lock():
+        with pump.lock:
+            entered.set()
+            release.wait(1)
+
+    holder = threading.Thread(target=hold_read_lock)
+    holder.start()
+    assert entered.wait(.5)
+    result = {}
+    finished = threading.Event()
+
+    def read_summary():
+        result['state'] = manager.get_all_status()['syringe_pumps']['syringe_pump1']
+        finished.set()
+
+    reader = threading.Thread(target=read_summary)
+    reader.start()
+    assert finished.wait(.5)
+    release.set()
+    holder.join(1)
+    reader.join(1)
+    assert result['state']['read_ok'] is False
+
+
 def test_api_typed_request_and_status(pump):
     app = FastAPI(); dm = DeviceManager(); dm.syringe_pumps['syringe_pump1'] = pump
     app.state.device_manager = dm; app.include_router(router, prefix='/api')
