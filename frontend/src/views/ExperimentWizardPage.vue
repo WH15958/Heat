@@ -100,7 +100,7 @@ import { feedClock, feedOrderLabel, testDraftKey, type FeedOrder, type FeedAncho
 import { ElMessageBox } from 'element-plus'
 import { usePendingConfirmation } from '../composables/pendingConfirmation'
 import ExperimentProgressPanel from '../components/ExperimentProgressPanel.vue'
-import { setupIcons, batchArtwork, batchCompletionConfirmed, staleStatus } from '../experiment/guidedProgress'
+import { setupIcons, batchArtwork, batchCompletionConfirmed, cleanupNeedsAttention, staleStatus } from '../experiment/guidedProgress'
 import { makeAxis, axisValues, multiDraftKey, guidedMultiDraftKey, legacyGuidedDraftKey, legacyGuidedMultiDraft, legacyTestAutomationDraft, limitFeedAxis, type FeedAxis } from '../experiment/multiFeed'
 import { microwaveHoldSeconds } from '../experiment/batch'
 
@@ -196,7 +196,7 @@ const stateLabel=computed(()=>{
   if(!batch.value)return '读取中'
   if(statusExpired.value)return '状态未知'
   if(batch.value.recovery_required)return '等待现场恢复'
-  if(batch.value.cleanup_pending||batch.value.cleanup_in_progress||batch.value.cleanup_required)return '清理未确认'
+  if(cleanupNeedsAttention(batch.value))return '清理未确认'
   if(batch.value.state==='completed' && !batchCompletionConfirmed(batch.value))return '收尾未确认'
   return states[batch.value.state] || '状态未知'
 })

@@ -673,6 +673,12 @@ class StepExecutor:
                     return False
                 return True
             except Exception as exc:
+                # The normal flow deadline stops the pump in the finally block.
+                # That stop invalidates an in-flight status read on purpose; it
+                # is cleanup completion, not a flow-read failure.
+                if (closing and isinstance(exc, RuntimeError)
+                        and str(exc) == "Pump status read cancelled by stop request"):
+                    return True
                 self.activity.device(device_id, {"read_ok": False})
                 self._last_error = "流量排液状态读取失败：" + str(exc)
                 return False

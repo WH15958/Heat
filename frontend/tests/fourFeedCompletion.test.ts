@@ -186,6 +186,10 @@ test('four-feed progress keeps stale readings, cleanup and recovery distinct fro
     const s=p.state
     await s.refresh()
     assert.equal(s.artwork.value,'warming')
+    data.cleanup_pending=true;data.cleanup_required=true
+    await s.refresh()
+    assert.equal(s.stateLabel.value,'运行中')
+    assert.equal(s.artwork.value,'warming')
     data.state='paused';await s.refresh();assert.equal(s.stateLabel.value,'已暂停')
     data.state='completed';data.cleanup_pending=true;await s.refresh()
     assert.equal(s.stateLabel.value,'清理未确认')
@@ -214,5 +218,20 @@ test('progress panel does not call a recovery lock unconfirmed cleanup',()=>{
     assert.equal(p.state.cleanupUnconfirmed.value,false)
     assert.equal(p.state.computedStateLabel.value,'等待现场恢复')
     assert.equal(p.state.statusTone.value,'interrupted')
+  } finally {p.dispose()}
+})
+
+test('progress panel ignores normal active cleanup ownership',()=>{
+  const p=view('components/ExperimentProgressPanel.vue',{
+    '../experiment/guidedProgress':progress,
+    '../experiment/multiFeed':multi,
+    '../experiment/guidedProgressLabels':labels,
+  }, {}, {
+    batch:{batch_id:'demo',state:'running',cleanup_pending:true,cleanup_required:true},
+    runId:'demo',
+  })
+  try {
+    assert.equal(p.state.cleanupUnconfirmed.value,false)
+    assert.equal(p.state.computedStateLabel.value,'执行中')
   } finally {p.dispose()}
 })

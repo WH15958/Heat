@@ -92,7 +92,7 @@ import { conditionLabel, guidedMultiDraftKey, legacyGuidedDraftKey, multiDraftKe
 import { testDraftKey, testHistoryDraft, testHistoryGroups, feedClock, feedOrderLabel } from '../experiment/testAutomation'
 import BatchHistoryCharts from '../components/BatchHistoryCharts.vue'
 import { collectionLocationLabel } from '../experiment/guidedCollection'
-import { batchExport, batchRunIds, collectionStatusLabel, turntableBottleLabel } from '../experiment/guidedProgress'
+import { batchExport, batchRunIds, cleanupNeedsAttention, collectionStatusLabel, turntableBottleLabel } from '../experiment/guidedProgress'
 import { guidedHistoryDraft, guidedHistoryGroups, hasGuidedAxes, microwaveModeLabel } from '../experiment/guidedHistory'
 const route=useRoute(),router=useRouter()
 const draftError=ref('')
@@ -142,7 +142,7 @@ const date=(value:string)=>value?new Date(value).toLocaleString('zh-CN',{year:'n
 const batchName=(batch:any)=>batch.experiment_name || batch.request?.experiment_name || batch.batch_id || '未命名实验'
 function attentionLabel(batch:any){
  if(batch.recovery_required)return '需要现场确认恢复'
- if(batch.cleanup_required || batch.cleanup_pending || batch.cleanup_in_progress)return '设备清理待确认'
+ if(cleanupNeedsAttention(batch))return '设备清理待确认'
  if(batch.persistence_status==='error')return '批次保存失败'
  return batch.phase==='ready'?'预充就绪':'当前批次'
 }

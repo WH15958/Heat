@@ -1,6 +1,7 @@
 """Host-timed flow drainage: virtual time and fake devices only."""
 import asyncio
 import copy
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -57,6 +58,28 @@ def test_flow_uses_requested_rate_and_stops_after_start_ack(rig):
     assert snap['wait_type'] == 'flow_duration'
     clock.now += 100
     assert executor.activity_snapshot == snap
+
+
+def test_flow_ignores_status_read_cancelled_by_its_own_stop(rig, monkeypatch):
+    _, calls, dm, executor = rig
+    release_read = asyncio.Event()
+    monkeypatch.setattr(execution.time, 'monotonic', time.monotonic)
+
+    async def to_thread(function, *args):
+        if function is dm.read_pump_status:
+            await release_read.wait()
+            raise RuntimeError("Pump status read cancelled by stop request")
+        if function is dm.stop_pump_channel:
+            calls.append(('stop', 0, args))
+            release_read.set()
+            return True
+        return function(*args)
+
+    execution.asyncio.to_thread = to_thread
+
+    assert asyncio.run(executor.execute(flow_step(.1)))
+    assert executor.last_error is None
+    assert not executor._active_pumps
 
 
 def test_pause_does_not_extend_flow_and_engine_waits_before_next_action(rig):

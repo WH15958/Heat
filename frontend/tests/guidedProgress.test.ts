@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {batchArtwork,activeStage,stageState,staleStatus,batchRunIds,batchExport,formatTemperature,temperatureReadingStatus,batchCompletionConfirmed,collectionStatusLabel,turntableBottleLabel,batchElapsedLabel} from '../src/experiment/guidedProgress'
+import {batchArtwork,activeStage,stageState,staleStatus,batchRunIds,batchExport,formatTemperature,temperatureReadingStatus,batchCompletionConfirmed,cleanupNeedsAttention,collectionStatusLabel,turntableBottleLabel,batchElapsedLabel} from '../src/experiment/guidedProgress'
 
 test('stages reset per group while preparation remains completed; terminal is never running',()=>{
  const batch:any={state:'running',phase:'experiments',priming:{status:'completed'},current_group:2,progress:{step_id:'heat_both_stable'}}
@@ -43,6 +43,15 @@ test('completion presentation waits for successful batch and confirmed cleanup',
  assert.equal(batchCompletionConfirmed(automatic),false)
  for(const status of ['pending','running','failed'])assert.equal(batchCompletionConfirmed({...automatic,finalization:{status}}),false)
  assert.equal(batchCompletionConfirmed({...automatic,finalization:{status:'completed'}}),true)
+})
+
+test('active device ownership is not presented as failed cleanup',()=>{
+ const active={state:'running',cleanup_pending:true,cleanup_required:true}
+ assert.equal(cleanupNeedsAttention(active),false)
+ assert.equal(batchArtwork(active,false,'heater_pair_reached'),'warming')
+ assert.equal(cleanupNeedsAttention({...active,cleanup_in_progress:true}),true)
+ assert.equal(cleanupNeedsAttention({state:'completed',cleanup_pending:true}),true)
+ assert.equal(cleanupNeedsAttention({state:'failed',recovery_required:true,cleanup_pending:true}),false)
 })
 
 test('turntable preparation, indexing and finalization override stale group activities',()=>{

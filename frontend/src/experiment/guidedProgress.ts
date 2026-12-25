@@ -48,6 +48,11 @@ export function batchCompletionConfirmed(batch:any):boolean {
  return batch.state==='completed'&&!batch.cleanup_in_progress&&!batch.cleanup_pending&&!batch.cleanup_required&&!batch.recovery_required&&
   (batch.finalization==null?batch.request?.turntable_drip_seconds==null:batch.finalization.status==='completed')
 }
+export function cleanupNeedsAttention(batch:any):boolean {
+ const terminal=['completed','failed','stopped','interrupted'].includes(batch?.state)
+ return Boolean(!batch?.recovery_required && (batch?.cleanup_in_progress ||
+  (terminal && (batch?.cleanup_pending || batch?.cleanup_required))))
+}
 export function collectionStatusLabel(status:unknown):string {
  return ({pending:'未收取',collecting:'收取中',collected:'已收取',possibly_partial:'可能部分收取'} as Record<string,string>)[String(status)]||'未记录'
 }
@@ -89,7 +94,7 @@ export function temperatureReadingStatus(reading:any,waitType?:string):string {
 // Presentation only. Never infer successful completion from elapsed time or group count.
 export function batchArtwork(batch:any, stale:boolean, waitType?:string) {
  if(stale)return 'offline'
- if(batch.stop_requested||batch.cleanup_pending||batch.cleanup_required||batch.cleanup_in_progress||batch.recovery_required||batch.error||batch.pause_pending)return 'neutral'
+ if(batch.stop_requested||cleanupNeedsAttention(batch)||batch.recovery_required||batch.error||batch.pause_pending)return 'neutral'
  if(batchCompletionConfirmed(batch)&&batch.phase!=='priming')return 'complete'
  if(batch.state!=='running')return 'neutral'
  return waitType==='heater_pair_reached'||waitType==='microwave_temperature_reached'?'warming':'running'
