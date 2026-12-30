@@ -1,7 +1,9 @@
 """Explicit host-owned microwave runs, independent of browser lifecycle."""
 import asyncio
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import Field
 
 from src.experiment import microwave_program as program
 from src.web.api.experiments import (_engines, _get_active_engine, _source_lock,
@@ -101,29 +103,33 @@ async def stop(device_id: str):
         return dict(live[-1].snapshot(), success=all(results))
 
 
+class ProgramRecoveryConfirmation(RecoveryConfirmation):
+    program_id: str = Field(pattern=r"^mwprogram_[0-9a-f]{32}$")
+
+
 @router.post("/{device_id}/acknowledge-interrupted")
-async def acknowledge(device_id: str, body: RecoveryConfirmation):
+async def acknowledge(device_id: str, body: ProgramRecoveryConfirmation):
     async with _source_lock:
-        pending = [r for r in records() if r["device_id"] == device_id and r.get("recovery_required")]
-        if not pending or not body.devices_stopped_confirmed:
-            raise HTTPException(409, "仅在现场确认设备已停止后解除中断或失败锁定")
-        for record in pending:
-            live = _runs.get(record["program_id"])
-            if live:
-                if live.task and not live.task.done():
-                    raise HTTPException(409, "请先停止仍在执行的托管程序")
-                if not await live.stop():
-                    raise HTTPException(409, "停止或存储未确认，不能解除锁定")
-                record = dict(live.record)
-            record.update(recovery_required=False, cleanup_required=False, state="stopped",
-                          phase="acknowledged", error="人工确认停止，未恢复或重放程序")
-            try:
-                program.write_record(record)
-            except OSError as exc:
-                raise HTTPException(503, "恢复确认无法保存，保留锁定") from exc
-            if live:
-                live.record.update(record)
-                _runs.pop(record["program_id"], None)
-                if _engines.get(record["program_id"]) is live:
-                    _engines.pop(record["program_id"])
+        record = next((r for r in records() if r["device_id"] == device_id
+                       and r["program_id"] == body.program_id and r.get("recovery_required")), None)
+        if not record or not body.devices_stopped_confirmed:
+            raise HTTPException(409, "请核对待恢复的设备和托管程序，并现场确认设备已停止")
+        live = _runs.get(body.program_id)
+        if live:
+            if live.task and not live.task.done():
+                raise HTTPException(409, "请先停止仍在执行的托管程序")
+            if not await live.stop():
+                raise HTTPException(409, "停止或存储未确认，不能解除锁定")
+            record = dict(live.record)
+        record.update(recovery_required=False, cleanup_required=False, state="stopped",
+                      phase="acknowledged", acknowledged_at=datetime.now(timezone.utc).isoformat())
+        try:
+            program.write_record(record)
+        except OSError as exc:
+            raise HTTPException(503, "恢复确认无法保存，保留锁定") from exc
+        if live:
+            live.record.update(record)
+            _runs.pop(body.program_id, None)
+            if _engines.get(body.program_id) is live:
+                _engines.pop(body.program_id)
         return {"success": True}

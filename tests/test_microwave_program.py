@@ -223,8 +223,11 @@ def test_restart_requires_explicit_recovery_and_never_resumes():
         assert client.post('/api/experiments/any.yaml/start', json={}).status_code == 409
         assert client.post('/api/guided/prime', json=__import__('test_guided').spec().model_dump()).status_code == 409
         assert client.post('/api/microwave/microwave1/start', json={'mode':'auto_power'}).status_code == 409
-        assert client.post('/api/microwave-program/microwave1/acknowledge-interrupted', json={'devices_stopped_confirmed':False}).status_code == 409
-        assert client.post('/api/microwave-program/microwave1/acknowledge-interrupted', json={'devices_stopped_confirmed':True}).json()['success']
+        path = '/api/microwave-program/microwave1/acknowledge-interrupted'
+        body = dict(program_id=record['program_id'], devices_stopped_confirmed=False)
+        assert client.post(path, json=body).status_code == 409
+        body['devices_stopped_confirmed'] = True
+        assert client.post(path, json=body).json()['success']
         assert not dm.calls
         assert not api.records()[0]['recovery_required']
 
@@ -378,6 +381,29 @@ def test_shutdown_stops_live_host_program():
     asyncio.run(scenario())
 
 
+def test_acknowledge_only_the_selected_program_and_preserve_original_error():
+    ids = ['mwprogram_' + key * 32 for key in 'abc']
+    for i, pid in enumerate(ids):
+        program.write_record(dict(program_id=pid, device_id='microwave1' if i < 2 else 'microwave2',
+            state='failed', request={}, created_at=f'2026-12-1{i}', recovery_required=True,
+            cleanup_required=True, error=f'fault {i}'))
+    with TestClient(app(Manager())) as client:
+        base = '/api/microwave-program/microwave1/'
+        path = base + 'acknowledge-interrupted'
+        assert client.get(base + 'current').json()['program_id'] == ids[1]
+        body = dict(devices_stopped_confirmed=True)
+        assert client.post(path, json=body).status_code == 422
+        assert client.post(path, json=dict(body, program_id=ids[2])).status_code == 409
+        body['program_id'] = ids[1]
+        assert client.post(path, json=body).json()['success']
+        assert client.post(path, json=body).status_code == 409
+        assert client.get(base + 'current').json()['program_id'] == ids[0]
+        records = {r['program_id']: r for r in api.records()}
+        assert [records[p]['recovery_required'] for p in ids] == [True, False, True]
+        assert [records[p]['error'] for p in ids] == ['fault 0', 'fault 1', 'fault 2']
+        assert records[ids[1]]['acknowledged_at']
+
+
 def test_failed_stop_and_failed_recovery_persistence_keep_lock(monkeypatch):
     dm = Manager()
     dm.start_ok = dm.stop_ok = False
@@ -388,7 +414,8 @@ def test_failed_stop_and_failed_recovery_persistence_keep_lock(monkeypatch):
             if status['state'] == 'failed':
                 break
         path = '/api/microwave-program/microwave1/acknowledge-interrupted'
-        assert client.post(path, json={'devices_stopped_confirmed':True}).status_code == 409
+        body = dict(devices_stopped_confirmed=True, program_id=status['program_id'])
+        assert client.post(path, json=body).status_code == 409
         dm.stop_ok = True
         original = program.write_record
         def write(record):
@@ -396,10 +423,10 @@ def test_failed_stop_and_failed_recovery_persistence_keep_lock(monkeypatch):
                 raise IOError('disk full')
             original(record)
         monkeypatch.setattr(program, 'write_record', write)
-        assert client.post(path, json={'devices_stopped_confirmed':True}).status_code == 503
+        assert client.post(path, json=body).status_code == 503
         assert client.get('/api/microwave-program/microwave1/current').json()['recovery_required']
         monkeypatch.setattr(program, 'write_record', original)
-        assert client.post(path, json={'devices_stopped_confirmed':True}).status_code == 200
+        assert client.post(path, json=body).status_code == 200
         assert not client.get('/api/microwave-program/microwave1/current').json()['recovery_required']
 
 
@@ -456,7 +483,8 @@ def test_initial_storage_failure_remains_visible_and_recoverable(monkeypatch):
         assert client.get('/api/microwave-program/microwave1/current').json()['recovery_required']
         monkeypatch.setattr(program, 'write_record', original)
         path = '/api/microwave-program/microwave1/acknowledge-interrupted'
-        assert client.post(path, json={'devices_stopped_confirmed':True}).status_code == 200
+        body = dict(devices_stopped_confirmed=True, program_id='mwprogram_' + spec().request_id)
+        assert client.post(path, json=body).status_code == 200
         assert not client.get('/api/microwave-program/microwave1/current').json()['recovery_required']
         assert client.get('/api/microwave-program/microwave1/current').json()['state'] == 'stopped'
         assert not api._runs and not api._engines

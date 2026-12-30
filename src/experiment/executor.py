@@ -557,6 +557,7 @@ class StepExecutor:
                     ch, step.params.get("flow_rate", 10.0), direction, mode,
                     run_time, dispense_volume, tube_model, flow_unit,
                     time_unit, volume_unit, repeat_count, interval_time, interval_time_unit,
+                    self._should_stop,
                 )
                 if not result:
                     logger.error(f"Step {step.id}: start_pump_channel returned False")
@@ -1130,6 +1131,8 @@ class StepExecutor:
                     if self._is_paused():
                         break
                     data = await asyncio.to_thread(self._dm.read_heater_data, target["device_id"])
+                    if data.get("alarms"):
+                        raise ValueError(f'{target["device_id"]} 加热器报警：{data["alarms"]}')
                     if (data.get("read_ok") is False or data.get("fault_code", 0) != 0
                             or not _is_nonnegative_finite_number(data.get("pv"))):
                         raise ValueError(f'{target["device_id"]} 温度无效或读取失败')
@@ -1284,7 +1287,11 @@ class StepExecutor:
                     return False
                 temperature = last_data.get("material_temperature")
                 temperature_text = f"{temperature:g}℃" if _is_nonnegative_finite_number(temperature) else "未知"
-                target_text = f"≤{target_temperature:g}℃" if cooling else f"{target_temperature:g}±{condition.tolerance:g}℃"
+                target_text = (
+                    f"≤{target_temperature:g}℃" if cooling
+                    else (f"≥{target_temperature:g}℃" if condition.at_or_above
+                          else f"{target_temperature:g}±{condition.tolerance:g}℃")
+                )
                 self._last_error = (
                     f"微波{'降温' if cooling else '到温'}等待超时：目标 {target_text}，"
                     f"最后温度 {temperature_text}，已等待 {elapsed:.1f} 秒（上限 {condition.timeout:g} 秒）；"
@@ -1294,10 +1301,13 @@ class StepExecutor:
                 logger.warning(self._last_error)
                 return True
 
+            target_description = (
+                f">={target_temperature}C" if condition.at_or_above
+                else f"{target_temperature}C (tolerance={condition.tolerance}C)"
+            )
             logger.info(
                 f"Waiting for microwave {condition.device_id} to reach "
-                f"{target_temperature}C (tolerance={condition.tolerance}C, "
-                f"timeout={condition.timeout}s)"
+                f"{target_description} (timeout={condition.timeout}s)"
             )
             while True:
                 if self._should_stop():
@@ -1321,15 +1331,16 @@ class StepExecutor:
                     self.activity.device(condition.device_id, data)
                     material_temperature = data.get("material_temperature")
                     self.activity.temperatures([{"device_id": condition.device_id, "target_temperature": target_temperature}],
-                        {condition.device_id: material_temperature if data.get("read_ok") is not False else None}, None if cooling else condition.tolerance)
+                        {condition.device_id: material_temperature if data.get("read_ok") is not False else None},
+                        None if cooling or condition.at_or_above else condition.tolerance)
                     self.last_device_result = data
                     if not cooling and not self._valid_microwave_state(data):
                         return False
                     if self._should_stop():
                         return False
-                    if (stable_required or minimum_seconds) and (read_duration > budget or
+                    if (condition.at_or_above or stable_required or minimum_seconds) and (read_duration > budget or
                             (previous_sample is not None and sampled - previous_sample > budget)):
-                        self._last_error = f"微波稳定到温状态超过通讯预算 {budget:g} 秒"
+                        self._last_error = f"微波到温状态超过通讯预算 {budget:g} 秒"
                         return False
                     if pause_generation != self._pause_generation:
                         stable_since = previous_sample = None
@@ -1362,9 +1373,15 @@ class StepExecutor:
                         if material_temperature <= target_temperature:
                             logger.info(f"Cooling complete: {material_temperature}C <= {target_temperature}C")
                             return True
-                    if not cooling and sampled - start_time >= minimum_seconds and material_temperature is not None and abs(
-                        float(material_temperature) - float(target_temperature)
-                    ) <= condition.tolerance:
+                    temperature_reached = (
+                        material_temperature is not None
+                        and (
+                            float(material_temperature) >= float(target_temperature)
+                            if condition.at_or_above
+                            else abs(float(material_temperature) - float(target_temperature)) <= condition.tolerance
+                        )
+                    )
+                    if not cooling and sampled - start_time >= minimum_seconds and temperature_reached:
                         if stable_since is None:
                             stable_since = sampled
                         self.activity.stable_seconds = min(stable_required, max(0, sampled - stable_since))

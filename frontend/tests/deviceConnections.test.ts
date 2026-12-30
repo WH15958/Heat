@@ -271,6 +271,36 @@ test('a pending pump confirmation blocks duplicate starts and sends the confirme
   } finally { p.dispose() }
 })
 
+test('pump flow display and command agree across time, volume units and all four modes', async () => {
+  const p = page()
+  try {
+    p.registry.pumps.pump1.connected = true
+    await p.state.refreshDevices()
+    const ch = p.state.devices.pumps.pump1.channels[1]
+    for (const [mode, volume, volumeUnit, time, timeUnit, rate, duration, quantity] of [
+      ['TIME_QUANTITY', 500, 0, 30, 0, 1, true, true],
+      ['TIME_QUANTITY', 3, 1, 2, 1, 1.5, true, true],
+      ['TIME_QUANTITY', 0.12, 2, 1, 2, 2, true, true],
+      ['FLOW_MODE', 3, 1, 2, 1, 7, false, false],
+      ['TIME_SPEED', 3, 1, 2, 1, 7, true, false],
+      ['QUANTITY_SPEED', 3, 1, 2, 1, 7, false, true],
+    ] as const) {
+      Object.assign(ch, { mode, flowRate: 7, flowUnit: 1, runTime: time, timeUnit, dispenseVolume: volume, volumeUnit })
+      assert.equal(calculations.calcFlowRate(ch), rate)
+      await p.state.startPumpChannel('pump1', 1)
+      const args = p.starts.at(-1)!
+      assert.equal(args[2], rate)
+      assert.equal(args[4], mode)
+      assert.equal(args[5], duration ? time : undefined)
+      assert.equal(args[6], quantity ? volume : undefined)
+      assert.equal(args[8], 1)
+      assert.equal(args[9], duration ? timeUnit : undefined)
+      assert.equal(args[10], quantity ? volumeUnit : undefined)
+    }
+    assert.equal(p.starts.length, 6)
+  } finally { p.dispose() }
+})
+
 test('heater setpoint follows backend bounds and rejects unknown or out-of-range values', async () => {
   const p = page()
   try {

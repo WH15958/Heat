@@ -1,13 +1,16 @@
 # PROJECT_CONTEXT.md
 
-## 项目快照（2026-12-23，上海时间）
+## 项目快照（2026-12-29）
 
 先读本节，再按任务查阅下文相关记录。行为和授权见 [AGENTS.md](../AGENTS.md)，验证与发布见 [测试与合并流程](../docs/testing_and_merge_flow.md)。下文的“当前”“已授权”和设备读数只适用于原记录的时间与范围。历史命令不能直接作为本次操作许可。
 
 | 证据 | 核对结果与适用范围 |
 | --- | --- |
 | 接样装置（2026-12-21） | 用户确认此前双轴对应关系反了，工作区已调换为 turntable1=COM19/location 1-3.2.3、collection_platform1=COM17/location 1-3.2.1，均禁止端口回退。用户现场确认移动平台外侧为正限位、内侧为负限位，控制器参数页为正限位输入2、负限位输入3、零点输入0；Heat只读实测外侧触发使输入原始值101→109（0x08），内侧触发使101→117（0x10）。平台仍禁用机械回零，限位触发后的实际硬件停止与反向脱离待验收。 |
-| 源码核对 | 当前工作分支为 `codex/guided-priming-defaults`。按[路由](../frontend/src/router/index.ts)，Bloom 界面以 `/experiment/batch` 汇总两类批次，旧 `/experiment/test`、`/experiment/test/multi` 和 `/experiment/batch/multi` 只保留兼容重定向。前端实验向导统一为 `ExperimentWizardPage`，后端仍注册 `/api/guided` 与 `/api/test-automation` 两套 API，批次筛选和当前状态选择已由引导 API 共享。 |
+| 源码核对（2026-12-23） | 当时工作分支为 `codex/guided-priming-defaults`。按[路由](../frontend/src/router/index.ts)，Bloom 界面以 `/experiment/batch` 汇总两类批次，旧 `/experiment/test`、`/experiment/test/multi` 和 `/experiment/batch/multi` 只保留兼容重定向。前端实验向导统一为 `ExperimentWizardPage`，后端仍注册 `/api/guided` 与 `/api/test-automation` 两套 API，批次筛选和当前状态选择已由引导 API 共享。 |
+| 审查修复（2026-12-28） | `codex/heat-review-safety-fixes` 在泵启动前检查所属实验的停止请求，加热器成组到温等待拒绝报警。新引导计划在最短升温时间后按有效实测值 ≥ 目标进入计时，仍检查通信时限。独立微波托管保留目标 ±5℃ 连续 15 秒，人工解锁需匹配设备和程序编号。双路草稿保留进液时序，整批删除检查样品与日志归属。仅做隔离软件验证，未发布。实际停止时序、报警与到温计时仍须现场确认。 |
+| 前端部署（2026-12-29） | 已将 `codex/heat-review-safety-fixes` 工作区的生产构建部署到 `src/web/static`。本机 8000 端口返回的 117 个构建文件均与产物逐字节一致，首页及 `/experiment/batch` 引用 `index-2EAqriku.js`。进度页区分首次回零、换瓶和收尾前的滴液等待，按后端快照显示倒计时。微波升温低于目标时显示“等待达到目标温度”。为已打开的页面保留 17 个旧资源，部署前备份在 `output/static-deploy-20261229-133658/previous`。本次未重启服务，未操作设备或更新安装包。 |
+| 部署后源码修复（2026-12-29） | 同一分支恢复引导批次完成总结及本批历史、导出入口。泵显示和下发共用参数计算，转盘接口复用 `call_device`。隔离构建入口为 `index-BwKpZrZD.js`，未部署。前端 305 项、后端 2643 项及 72 个子测试通过。桌面端 2 项因 8000 端口已占用和符号链接权限不足跳过。Edge 模拟验证完成总结、历史跳转、导出与记录不一致拦截。清理临时构建和浏览器测试缓存后，在用构建与部署前备份各 117 个文件仍符合部署清单。未重启服务或操作设备。 |
 | 软件验证与部署 | 2026-12-23 隔离生产构建通过，已将统一向导静态资源同步到 `src/web/static`，共117个文件，入口引用 `index-CGGQM3ZE.js`；旧页面资源名和 `echarts-core` 均未再引用。未重启运行服务，未核验另一台电脑或安装版是否加载新资源。 |
 | 仓库配置 | [系统配置](../config/system_config.yaml)登记 13 台启用指纹绑定的设备，含 4 台加热器和 4 台注射泵。下文关于仅两台加热器、3/4 待绑定的记录描述早期配置。实际使用的配置文件、设备连接及液路须另行核对。 |
 | 现场确认 | 12 月 10 日记录了用户确认的设备重编号、加热器 3/4 实物检测及当时的只读结果。证据限于对应设备和检查项目。 |

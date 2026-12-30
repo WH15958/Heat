@@ -100,8 +100,6 @@ class GuidedConditions(BaseModel):
         if len(self.axes) != expected_axes:
             raise ValueError(f"{self.microwave_mode} 需要 {expected_axes} 项实验条件")
         if self.microwave_mode == "constant_rate":
-            if self.heating_timeout < 15:
-                raise ValueError("恒速率到温超时须至少容纳15秒稳定时间")
             for minutes in self.axes[reaction+2]:
                 ramp_seconds(minutes)
         if self.microwave_mode == "manual_power":
@@ -352,7 +350,8 @@ def recipe(row, spec: GuidedRequest, batch_id, index):
         segments=[dict(segment=n, **segment) for n in range(1, 6)]))
     add("microwave_start", "microwave.start", dict(device_id="microwave1", mode=spec.microwave_mode),
         dict(type="microwave_temperature_reached", device_id="microwave1",
-             target_temperature=row[reaction], tolerance=5, seconds=15, minimum_seconds=ramp,
+             target_temperature=row[reaction], tolerance=5, seconds=0, minimum_seconds=ramp,
+             at_or_above=True,
              timeout=ramp + spec.heating_timeout))
     add("hold", "wait", wait=dict(type="microwave_monitored_hold", device_id="microwave1", seconds=seconds,
         target_temperature=row[reaction], tolerance=5, hold_mode="timed", timeout=max(1, seconds)))
@@ -378,7 +377,8 @@ def recipe(row, spec: GuidedRequest, batch_id, index):
         microwave_power_percent=int(row[reaction+2]) if spec.microwave_mode == "manual_power" else None,
         bottle_number=index+1, collection_device_id="turntable1",
         collection_status="pending",
-        microwave_hold_policy=dict(hold_mode="timed", tolerance=5, stable_seconds=15, excursion="continue_timing"),
+        microwave_hold_policy=dict(hold_mode="timed", tolerance=5, stable_seconds=0,
+                                   at_or_above=True, excursion="continue_timing"),
         theoretical_product_volume_ml=sum(row[count_lanes:reaction]),
         product_drain_seconds=spec.product_drain_seconds, clean_drain_seconds=spec.clean_drain_seconds,
         recipe_file=f"output/guided_batches/plans/{batch_id}.json", recipe_group=index+1))
@@ -532,6 +532,7 @@ class GuidedBatch:
         self.priming_stop_pending = False
         self._priming_cleanup_count = 0
         self._orchestration_step = None
+        self._drip_remaining = None
         self._motion_active = False
         self._motion_pause_pending = False
         self._batch_paused_at = None
@@ -695,6 +696,9 @@ class GuidedBatch:
                 device_id=(self.record["turntable"].get("active_device_id") or "turntable1")
                     if self._orchestration_step[0] in ("turntable_rotation_home", "turntable_rotation_start",
                                                       "turntable_platform_ring", "turntable_rotation_bottle") else "turntable1")
+            if self._orchestration_step[0] == "turntable_settle":
+                result["progress"]["activity"] = dict(duration_seconds=self.spec.turntable_drip_seconds,
+                                                      remaining_seconds=self._drip_remaining)
         return result
 
     def turntable_changed(self, status):
@@ -828,7 +832,10 @@ class GuidedBatch:
         await self.boundary()
 
     async def settle(self):
-        self._orchestration_step = ("turntable_settle", "清洗排液后等待滴液结束")
+        label = {"preparing": "首次回零前等待滴液", "indexing": "换瓶前等待滴液",
+                 "finishing": "收尾回零前等待滴液"}.get(self.record["phase"], "等待管口残液滴落")
+        self._orchestration_step = ("turntable_settle", label)
+        self._drip_remaining = self.spec.turntable_drip_seconds
         self.record["turntable"]["operation"] = "settling"
         self.save()
         deadline = self.batch_wait_clock() + self.spec.turntable_drip_seconds
@@ -836,6 +843,7 @@ class GuidedBatch:
         while remaining > 0:
             await asyncio.sleep(min(0.05, remaining))
             remaining = deadline - self.batch_wait_clock()
+            self._drip_remaining = max(0, remaining)
             if self.stopping:
                 raise RuntimeError("滴液等待期间批次已停止")
         await self.boundary()

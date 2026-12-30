@@ -456,9 +456,11 @@ def list_experiment_runs(*, summary=False, batch_id=None, run_ids=()) -> List[di
     runs = []
     for filepath in sorted(_log_paths(), reverse=True):
         data = _run_summary(filepath) if summary else _read_run(filepath)
-        if (batch_id and data.get("metadata", {}).get("batch_id") != batch_id
-                and data["run_id"] not in run_ids):
-            continue
+        if batch_id and data.get("metadata", {}).get("batch_id") != batch_id:
+            if data["run_id"] not in run_ids:
+                continue
+            if data.get("metadata", {}).get("batch_id") not in (None, ""):
+                raise OSError(f"Conflicting batch identity for run {data['run_id']}")
         data["log_file"] = filepath.name
         runs.append(data)
     return runs
@@ -507,15 +509,37 @@ def get_experiment_run(run_id: str) -> Optional[dict]:
     return None
 
 
+def _delete_log_files(filepath):
+    (LOGS_DIR / "summaries" / filepath.name).unlink(missing_ok=True)
+    filepath.unlink(missing_ok=True)
+    logger.info(f"Experiment log deleted: {filepath}")
+
+
+def delete_batch_runs(batch_id: str, run_ids: set[str]) -> None:
+    paths = {}
+    owners = {}
+    for path in _log_paths():
+        run_id = _run_id_from_log_path(path)
+        if run_id not in run_ids:
+            continue
+        owner = _read_run(path).get("metadata", {}).get("batch_id")
+        if run_id in paths or owner not in (None, "", batch_id):
+            raise ValueError("批次关联记录重复或不一致，已保留原记录")
+        paths[run_id] = path
+        owners[run_id] = owner
+    # Validate every row in the same lock and rewrite the CSV only once.
+    remove_sample_records_for_run_ids(run_ids, batch_id=batch_id, log_owners=owners)
+    for path in paths.values():
+        _delete_log_files(path)
+
+
 def delete_experiment_run(run_id: str) -> bool:
     for filepath in _log_paths():
         if _run_id_from_log_path(filepath) == run_id:
             _read_run(filepath)
             # Keep the log as the retry anchor until linked sample removal succeeds.
             remove_sample_records_for_run_ids([run_id])
-            (LOGS_DIR / "summaries" / filepath.name).unlink(missing_ok=True)
-            filepath.unlink(missing_ok=True)
-            logger.info(f"Experiment log deleted: {filepath}")
+            _delete_log_files(filepath)
             return True
     # Repair a prior partial deletion without matching a run-id prefix.
     if re.fullmatch(r"\d{8}_\d{6}_[0-9a-f]{6}", run_id):

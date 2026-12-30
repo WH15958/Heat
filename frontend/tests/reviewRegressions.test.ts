@@ -82,6 +82,24 @@ test('WebSocket loss cancels a pending start while the explicit emergency stop r
   } finally { p.dispose() }
 })
 
+test('microwave recovery binds the visible program and rejects a stale dialog', async () => {
+  const calls: string[][] = []
+  const p = control({ acknowledgeMicrowaveProgram: async (...args: string[]) => calls.push(args) })
+  try {
+    const host = p.state.microwavePrograms
+    host.microwave1 = { device_id: 'microwave1', program_id: 'A', recovery_required: true }
+    const old = p.state.recoverMicrowaveProgram('microwave1')
+    host.microwave1 = { ...host.microwave1, program_id: 'B' }
+    p.prompts[0]!.resolve()
+    await old
+    assert.deepEqual(calls, [])
+    const current = p.state.recoverMicrowaveProgram('microwave1')
+    p.prompts[1]!.resolve()
+    await current
+    assert.deepEqual(calls, [['microwave1', 'B']])
+  } finally { p.dispose() }
+})
+
 test('checked microwave program cannot start after unmount', async () => {
   const writes: string[] = []
   const p = control({ previewMicrowaveProgram: async () => ({ data: { success: true } }),

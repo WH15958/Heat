@@ -3,6 +3,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.devices.turntable_commands import TurntableCommand
+from src.web.device_io import call_device
 from src.web.turntable_commands import BottleCommand, CollectionCommand
 from src.web.api.devices import protect_guided_devices
 
@@ -18,22 +19,7 @@ def controller(request, device_id):
 
 async def call(function, *args):
     try:
-        worker = asyncio.create_task(asyncio.to_thread(function, *args))
-        try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # A cancelled HTTP request must retain the registration/STOP fence
-            # until its synchronous worker has really finished touching hardware.
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError:
-                    continue
-                except Exception:
-                    break
-            if not worker.cancelled():
-                worker.exception()
-            raise
+        return await call_device(function, *args)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except RuntimeError as exc:

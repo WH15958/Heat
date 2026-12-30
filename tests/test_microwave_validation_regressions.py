@@ -75,6 +75,58 @@ def test_guided_rejects_fractional_microwave_but_keeps_heater_precision():
     assert spec(axes=axes).axes[0] == [30.5]
 
 
+def test_yaml_at_or_above_is_accepted_for_microwave_temperature_wait():
+    parsed = parse_experiment_data({"steps": [{
+        "id": "microwave_start",
+        "type": "wait",
+        "wait": {
+            "type": "microwave_temperature_reached",
+            "device_id": "microwave1",
+            "target_temperature": 70,
+            "tolerance": 5,
+            "seconds": 0,
+            "timeout": 600,
+            "at_or_above": True,
+        },
+    }]}, validate_devices=False)
+    assert parsed["steps"][0].wait.at_or_above is True
+
+
+@pytest.mark.parametrize('override', [dict(enabled=False), dict(on_error='skip')])
+def test_immediate_microwave_gate_cannot_be_bypassed(override):
+    wait = dict(type='microwave_temperature_reached', device_id='microwave1',
+                target_temperature=70, tolerance=5, seconds=0, timeout=600, at_or_above=True)
+    step = dict(id='entry', type='wait', wait=wait, **override)
+    with pytest.raises(ValueError, match='on_error=stop'):
+        parse_experiment_data(dict(steps=[step]), validate_devices=False)
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", [], {}])
+def test_yaml_at_or_above_requires_a_boolean(value):
+    with pytest.raises(ValueError, match=r"wait\.at_or_above"):
+        parse_experiment_data({"steps": [{
+            "id": "microwave_start",
+            "type": "wait",
+            "wait": {
+                "type": "microwave_temperature_reached",
+                "device_id": "microwave1",
+                "target_temperature": 70,
+                "at_or_above": value,
+            },
+        }]}, validate_devices=False)
+
+
+@pytest.mark.parametrize("wait_type", ["duration", "microwave_temperature_below", "microwave_monitored_hold"])
+@pytest.mark.parametrize("value", [False, True])
+def test_yaml_at_or_above_is_restricted_to_microwave_temperature_reached(wait_type, value):
+    with pytest.raises(ValueError, match="仅用于微波到温等待"):
+        parse_experiment_data({"steps": [{
+            "id": "wait_step",
+            "type": "wait",
+            "wait": {"type": wait_type, "at_or_above": value},
+        }]}, validate_devices=False)
+
+
 @pytest.mark.parametrize('call_name', ['configure_microwave_manual', 'configure_microwave_auto_power',
                                      'configure_microwave_constant_rate', 'start_microwave', 'stop_microwave'])
 def test_rest_returns_original_command_failure(call_name):

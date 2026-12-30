@@ -113,6 +113,18 @@ export function legacyGuidedMultiDraft(draft: any) {
 // The old draft is kept intact in localStorage until the new wizard saves its
 // normalized form, so a failed conversion never destroys user input.
 export function legacyTestAutomationDraft(draft: any) {
+  if (draft?.kind === 'guided-history') {
+    const r = draft.request
+    if (!['A','B','AB','BA','AB_parallel'].includes(r?.feed_order) || !['hold','before_heat'].includes(r.feed_anchor)
+        || !Array.isArray(r.delays_minutes) || !r.delays_minutes.length) throw Error('旧时序历史条件缺失')
+    r.delays_minutes.forEach(microwaveHoldSeconds)
+    const result = legacyGuidedMultiDraft({...draft, request: {...r, feed_order: undefined}})
+    result.direction.drain_direction = r.drain_direction ?? 'CCW'
+    for (const lane of result.lanes) lane.selected = r.feed_order.includes(lane.key)
+    return {...result, legacyTiming: true, feedOrder: r.feed_order, feedAnchor: r.feed_anchor,
+      feedMargin: r.feed_margin_seconds ?? 5,
+      delayAxis: {...makeAxis('第二路进液等待时间', '分钟'), mode: 'list', list: r.delays_minutes.join(', ')}}
+  }
   if (!draft || ![1, 2, 3].includes(draft.version) || !Array.isArray(draft.axes)
       || !Array.isArray(draft.fixed) || !Array.isArray(draft.priming)
       || !Array.isArray(draft.initialization) || draft.initialization.length !== 2

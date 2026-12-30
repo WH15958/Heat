@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from src.devices.turntable import TurntableDevice
 from src.devices.turntable_commands import TurntableCommand
@@ -923,6 +923,18 @@ def test_cancelled_http_stop_releases_stop_intent_and_preserves_read_access(api_
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("error,code", [(ValueError, 422), (RuntimeError, 409), (OSError, 503), (TimeoutError, 503)])
+def test_turntable_request_maps_device_errors_without_retry(error, code):
+    from src.web.api.turntables import call
+
+    command = Mock(side_effect=error("test failure"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(call(command, 1))
+    assert exc.value.status_code == code
+    assert exc.value.detail == "test failure"
+    command.assert_called_once_with(1)
+
+
 def test_cancelled_http_motion_holds_registration_until_worker_finishes(api_app, controller, monkeypatch):
     from src.web.api import experiments
 
@@ -944,10 +956,11 @@ def test_cancelled_http_motion_holds_registration_until_worker_finishes(api_app,
             try:
                 assert await asyncio.to_thread(entered.wait, 2)
                 assert experiments._source_lock.locked()
-                moving.cancel()
-                await asyncio.sleep(0)
-                assert experiments._source_lock.locked()
-                assert not moving.done()
+                for _ in range(2):
+                    moving.cancel()
+                    await asyncio.sleep(0)
+                    assert experiments._source_lock.locked()
+                    assert not moving.done()
                 experiment = asyncio.create_task(client.post('/api/experiments/demo.yaml/start', json={}))
                 await asyncio.sleep(0)
                 assert not experiment.done()

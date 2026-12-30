@@ -172,10 +172,18 @@ def guided_activity(step, observation):
             activity["description"] = f"目标 ±{step.wait.tolerance:g}℃ 内累计有效保温，越界暂停累计、回温后继续；总等待上限 {step.wait.timeout:g} 秒。前驱体持续保温。"
         elif sid == "hold" and observation.get("hold_mode") == "timed":
             activity.update(title="微波反应定时保温", description="按设定时长保温；已配置目标温度时，温度偏离仅提示，计时继续。前驱体持续保温。")
-        elif sid == "microwave_start" and (observation.get("ramp_remaining_seconds") or 0) > 0:
-            activity.update(title="恒速率升温", description="启动确认后计满设定升温时间，再判断连续稳定到温；倒计时不是设备阶段读回。")
-        elif sid == "microwave_start" and step.wait.seconds > 0:
-            activity.update(title="等待微波反应液稳定到温", description=f"目标 ±{step.wait.tolerance:g}℃ 内连续稳定{step.wait.seconds:g}秒后开始保温计时；越界或实际暂停后重新累计稳定时间。")
+        elif sid == "microwave_start":
+            target = ("实测温度达到或超过目标" if step.wait.at_or_above
+                      else f"实测温度在目标 ±{step.wait.tolerance:g}℃ 内")
+            title = "等待微波反应液达到设定温度"
+            description = f"{target}后立即开始保温计时。"
+            if step.wait.seconds > 0:
+                title = "等待微波反应液稳定到温"
+                description = f"{target}并连续保持{step.wait.seconds:g}秒后开始保温计时。越界或实际暂停后重新累计稳定时间。"
+            if (observation.get("ramp_remaining_seconds") or 0) > 0:
+                title = "恒速率升温"
+                description = "启动确认后先计满设定升温时间，再判断到温条件。" + description + "倒计时不代表设备阶段读回。"
+            activity.update(title=title, description=description)
     elif sid.startswith("clean_"):
         parts = sid.split("_")
         cycle = int(parts[1]) + 1

@@ -210,6 +210,26 @@ def test_hold_description_without_target_does_not_invent_temperature_band():
     assert '按设定时长' in description
 
 
+def test_guided_microwave_entry_description_uses_immediate_at_or_above_rule():
+    step = ExperimentStep('microwave_start', ActionType.WAIT, wait=WaitCondition(
+        type=WaitType.MICROWAVE_TEMPERATURE_REACHED, target_temperature=70,
+        tolerance=5, seconds=0, minimum_seconds=120, at_or_above=True))
+    description = progress.guided_activity(step, dict(ramp_remaining_seconds=10))['description']
+    assert '达到或超过目标' in description
+    assert '连续稳定到温' not in description
+
+
+@pytest.mark.parametrize('at_or_above', [True, False])
+@pytest.mark.parametrize('remaining', [10, 0])
+def test_microwave_entry_description_preserves_stable_gate(at_or_above, remaining):
+    step = ExperimentStep('microwave_start', ActionType.WAIT, wait=WaitCondition(
+        type=WaitType.MICROWAVE_TEMPERATURE_REACHED, target_temperature=70,
+        tolerance=5, seconds=15, minimum_seconds=120, at_or_above=at_or_above))
+    description = progress.guided_activity(step, dict(ramp_remaining_seconds=remaining))['description']
+    assert '15秒' in description and '立即' not in description
+    assert ('达到或超过目标' if at_or_above else '±5℃') in description
+
+
 def test_progress_description_does_not_issue_device_calls():
     dm = Mock()
     executor = execution.StepExecutor(dm)

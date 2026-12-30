@@ -86,11 +86,40 @@ test('batch history joins exact run IDs and metadata, never names; export is all
  assert.equal(result.count,3)
  assert.equal(result.batch,batch)
  assert.equal(result.plan,plan)
+ await assert.rejects(batchExport(batch,async url=>url.endsWith('/runs')?{data:[{run_id:'prime',metadata:{batch_id:'other'}}]}:get(url)),/批次编号不一致/)
+ await assert.rejects(batchExport(batch,async url=>url.endsWith('/prime')?{data:{run_id:'prime',metadata:{batch_id:'other'}}}:get(url)),/批次编号不一致/)
  await assert.rejects(batchExport(batch,async url=>url.endsWith('/plan')?{data:{...plan,batch_id:'other'}}:get(url)),/快照/)
  await assert.rejects(batchExport(batch,async url=>{if(url.endsWith('/plan'))throw new Error('snapshot missing');return get(url)}),/snapshot missing/)
  await assert.rejects(batchExport(batch,async url=>{if(url.endsWith('/group'))throw new Error('missing');return get(url)}),/missing/)
  await assert.rejects(batchExport({...batch,persistence_status:'error'},get),/保存失败/)
  await assert.rejects(batchExport({batch_id:'missing'},async()=>({data:[]})),/缺失/)
+})
+
+test('completed exports reject incomplete groups, duplicate IDs and failed child records',async()=>{
+ const priming={status:'completed',run_id:'prime'}
+ const group={state:'completed',run_id:'first'}
+ const batch={batch_id:'B',state:'completed',persistence_status:'ok',total_groups:2,priming,groups:[group]}
+ const runs=['prime','first','extra'].map(run_id=>({run_id,metadata:{batch_id:'B'}}))
+ const plan={batch_id:'B',request:{},priming:{},recipes:[{},{}]}
+ const get=async(url:string)=>({data:url.endsWith('/plan')?plan:url.endsWith('/runs')?runs:runs.find(r=>url.endsWith('/'+r.run_id))})
+ await assert.rejects(batchExport(batch,get),/组记录/)
+ await assert.rejects(batchExport({...batch,groups:[group,group]},get),/重复/)
+ await assert.rejects(batchExport({...batch,priming:{...priming,persistence_status:'error'}},get),/保存失败/)
+ await assert.rejects(batchExport({...batch,groups:[group,{...group,persistence_status:'error'}]},get),/保存失败/)
+ const complete={...batch,groups:[group,{...group,run_id:'extra'}]}
+ assert.equal((await batchExport(complete,get)).count,3)
+ await assert.rejects(batchExport(complete,async url=>url.endsWith('/plan')?{data:{...plan,recipes:[{}]}}:get(url)),/快照/)
+})
+
+test('microwave entry without tolerance checks the lower bound, older plans keep both bounds',()=>{
+ const reading={read_ok:true,target:80,tolerance:null,value:79.99}
+ const status=(value:number,tolerance:number|null=null)=>temperatureReadingStatus({...reading,value,tolerance},'microwave_temperature_reached')
+ assert.equal(status(65),'等待达到目标温度')
+ assert.equal(status(79.99),'等待达到目标温度')
+ assert.equal(status(80),'已达标')
+ assert.equal(status(86),'已达标')
+ assert.equal(status(86,5),'等待达标')
+ assert.equal(status(75,5),'已达标')
 })
 
 test('temperature display rounds without changing measurements',()=>{

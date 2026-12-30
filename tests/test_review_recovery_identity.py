@@ -42,7 +42,8 @@ def test_invalid_checkpoint_blocks_recovery_and_preserves_files(kind, bad):
     path = directory / (identity + '.json')
     content = json.dumps(record).encode()
     path.write_bytes(content)
-    confirm = batches.RecoveryConfirmation(devices_stopped_confirmed=True)
+    confirm = (batches.RecoveryConfirmation(devices_stopped_confirmed=True) if is_batch else
+               programs.ProgramRecoveryConfirmation(devices_stopped_confirmed=True, program_id=identity))
     with pytest.raises(HTTPException) as error:
         asyncio.run(batches.acknowledge_interrupted(identity, confirm) if is_batch
                     else programs.acknowledge('microwave1', confirm))

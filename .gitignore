@@ -39,6 +39,7 @@ env/
 
 # Runtime data (keep controlled fixtures and manufacturer source files visible)
 /data/
+/tmp/
 
 # Reports (generated)
 /reports/

@@ -159,7 +159,7 @@ export const devicesApi = {
   startMicrowaveProgram: (id: string, body: unknown) => api.post(`/microwave-program/${id}/start`, body),
   currentMicrowaveProgram: (id: string) => api.get(`/microwave-program/${id}/current`),
   stopMicrowaveProgram: (id: string) => api.post(`/microwave-program/${id}/stop`),
-  acknowledgeMicrowaveProgram: (id: string) => api.post(`/microwave-program/${id}/acknowledge-interrupted`, { devices_stopped_confirmed: true }),
+  acknowledgeMicrowaveProgram: (id: string, programId: string) => api.post(`/microwave-program/${id}/acknowledge-interrupted`, { program_id: programId, devices_stopped_confirmed: true }),
 
   emergencyStop: () => api.post('/emergency_stop'),
 }

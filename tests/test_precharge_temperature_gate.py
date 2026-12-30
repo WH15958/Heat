@@ -74,6 +74,26 @@ def test_read_failure_or_device_fault_cannot_start_dwell(monkeypatch, failure):
     assert '读取失败' in executor.last_error
 
 
+@pytest.mark.parametrize('kind', [WaitType.HEATER_PAIR_REACHED, WaitType.HEATER_PAIR_STABLE])
+def test_heater_alarm_blocks_even_valid_pv(monkeypatch, kind):
+    from src.web.device_manager import DeviceManager
+
+    clock = fake_clock(monkeypatch)
+    manager = DeviceManager()
+    for did in ('heater1', 'heater2'):
+        heater = Mock()
+        heater.config.connection_params = {}
+        data = heater.read_data.return_value
+        data.device_id, data.pv, data.sv, data.run_status.name = did, 50, 50, 'RUN'
+        data.alarms = ['输入超量程报警(orAL)'] if did == 'heater2' else []
+        manager._heaters[did] = heater
+    executor = execution.StepExecutor(manager)
+    wait = reached_wait(type=kind, seconds=30 if kind == WaitType.HEATER_PAIR_STABLE else 0)
+    assert not asyncio.run(executor._wait_condition(wait))
+    assert 'heater2' in executor.last_error and 'orAL' in executor.last_error
+    assert clock.now == 0
+
+
 @pytest.mark.parametrize('stop_when', ['before_read', 'during_read'])
 def test_stop_takes_priority_over_reached_temperature(monkeypatch, stop_when):
     fake_clock(monkeypatch)

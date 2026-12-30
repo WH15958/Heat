@@ -37,7 +37,8 @@ def test_compilation_writes_all_five_rate_slots_and_separate_guard(source):
     assert start.params['mode'] == 'constant_rate'
     assert start.wait.minimum_seconds == 120
     assert start.wait.timeout == 720
-    assert start.wait.seconds == 15
+    assert start.wait.seconds == (0 if source == 'guided' else 15)
+    assert start.wait.at_or_above is (source == 'guided')
     device, protocol = make_device()
     assert device.configure_constant_rate(config.params['segments'])
     assert len(protocol.multi_writes) == 5

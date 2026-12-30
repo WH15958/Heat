@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 import threading
@@ -421,6 +422,46 @@ def test_pump_start_aborts_on_stop_failure_or_tube_mismatch():
         "pump1", 1, 1.0, PumpDirection.CLOCKWISE, PumpRunMode.FLOW_MODE
     ) is False
     mismatch.start_channel.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["lock", "stop_channel", "wait_for_float_value"])
+def test_experiment_stop_cancels_pending_pump_start(stage):
+    from src.experiment.engine import ExperimentEngine
+    from src.experiment.executor import StepExecutor
+    from src.experiment.guided import priming_recipe
+    from src.experiment.parser import parse_experiment_data
+    from test_guided import spec
+
+    pump = _fake_pump()
+    manager = _manager_with_pump(pump)
+    engine = ExperimentEngine(StepExecutor(manager))
+    entered, release = threading.Event(), threading.Event()
+
+    def block(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return True
+
+    if stage == "lock":
+        manager._pump_locks["pump1"] = Mock(acquire=block)
+    else:
+        getattr(pump, stage).side_effect = block
+
+    async def scenario():
+        steps = parse_experiment_data(priming_recipe(spec(), "cancel"))["steps"]
+        engine.load_steps([next(s for s in steps if s.id == "prime_drain")])
+        await engine.start()
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            engine.request_stop()
+        finally:
+            release.set()
+        assert await engine.stop()
+        assert engine.state.value == "stopped"
+        pump.start_channel.assert_not_called()
+        pump.stop_channel.assert_called()
+
+    asyncio.run(scenario())
 
 
 def test_concurrent_stop_cancels_in_progress_pump_start_before_start_command():

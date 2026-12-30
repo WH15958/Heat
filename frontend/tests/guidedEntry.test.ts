@@ -123,7 +123,8 @@ test('partial failures retain actionable results and prevent any new setup',asyn
 
 test('both current sources route to the matching multi or dual control page',async()=>{
  for(const [source,request,path,marker,id] of [
-  ['guided',{},'/experiment/batch',undefined,undefined],
+  ['guided',{},'/experiment/batch',undefined,'B'],
+  ['guided',{axes:[[30],[31],[2],[3],[70],[10]]},'/experiment/batch',undefined,'B'],
   ['guided',{lanes:{B:{}}},'/experiment/batch',undefined,'B'],
    ['test-automation',{feed_order:'AB'},'/experiment/batch','flex','B'],
    ['test-automation',{feed_order:'multi',lanes:{B:{}}},'/experiment/batch','flex','B'],

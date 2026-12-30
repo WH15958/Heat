@@ -145,27 +145,11 @@ import DeviceConnectionControls from './DeviceConnectionControls.vue'
 import deviceArtwork from '../assets/theme/pump.webp'
 import { computed } from 'vue'
 import type { DeviceStatus } from '../utils/deviceStatus'
-import { PUMP_MODES, TUBE_MODELS, FLOW_UNITS, TIME_UNITS, VOLUME_UNITS, type PumpMode } from '../api/devices'
-import { calculateDeadVolumeMl, calculatePrimingTimeSeconds, convertFlowToMlMin } from '../utils/pumpCalculations'
-
-interface ChannelConfig {
-  flowRate: number
-  direction: string
-  mode: PumpMode
-  runTime: number
-  timeUnit: number
-  dispenseVolume: number
-  volumeUnit: number
-  repeatCount: number
-  intervalTime: number
-  intervalTimeUnit: number
-  tubeModel: number
-  maxFlowRate: number
-  flowUnit: number
-  tubeSegmentLengthsCm: Array<number | null>
-  starting: boolean
-  stopping: boolean
-}
+import { PUMP_MODES, TUBE_MODELS, FLOW_UNITS, TIME_UNITS, VOLUME_UNITS } from '../api/devices'
+import {
+  calcFlowRate, calculateDeadVolumeMl, calculatePrimingTimeSeconds, convertFlowToMlMin,
+  needsDispenseVolume, needsRunTime, type ChannelConfig,
+} from '../utils/pumpCalculations'
 
 const props = defineProps<{
   pumpId: string
@@ -206,31 +190,6 @@ const bindingTagText = computed(() => {
 })
 
 const showBindingLabel = computed(() => props.pump.bindingMode === 'fingerprint' && Boolean(props.pump.bindingLabel))
-
-function needsRunTime(mode: PumpMode): boolean {
-  return mode === 'TIME_QUANTITY' || mode === 'TIME_SPEED'
-}
-
-function needsDispenseVolume(mode: PumpMode): boolean {
-  return mode === 'TIME_QUANTITY' || mode === 'QUANTITY_SPEED'
-}
-
-function calcFlowRate(ch: ChannelConfig): number {
-  if (ch.mode === 'TIME_QUANTITY' && ch.runTime > 0) {
-    const volumeMl = ch.volumeUnit === 0
-      ? ch.dispenseVolume / 1000
-      : ch.volumeUnit === 2
-        ? ch.dispenseVolume * 1000
-        : ch.dispenseVolume
-    const timeMinutes = ch.timeUnit === 0
-      ? ch.runTime / 60
-      : ch.timeUnit === 2
-        ? ch.runTime * 60
-        : ch.runTime
-    return volumeMl / timeMinutes
-  }
-  return ch.flowRate
-}
 
 function addTubeSegment(ch: ChannelConfig) {
   ch.tubeSegmentLengthsCm.push(null)

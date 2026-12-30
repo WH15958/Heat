@@ -14,7 +14,7 @@ def request(**changes):
 
 
 @pytest.mark.parametrize('power', [0, 1, 70, 100])
-def test_manual_power_compiles_five_slots_and_preserves_temperature_gate(power):
+def test_manual_power_compiles_five_slots_and_starts_hold_at_target(power):
     r = request(axes=[[30], [30], [.1], [.2], [70], [1], [power]])
     data = guided.compile_plan(r)[0]
     steps = {s.id: s for s in parse_experiment_data(data)['steps']}
@@ -22,7 +22,8 @@ def test_manual_power_compiles_five_slots_and_preserves_temperature_gate(power):
     assert config.type.value == 'microwave.configure_manual'
     assert start.params['mode'] == 'manual_power'
     assert start.wait.minimum_seconds == 0
-    assert start.wait.seconds == 15
+    assert start.wait.seconds == 0
+    assert start.wait.at_or_above is True
     assert start.wait.timeout == 600
     assert steps['hold'].wait.seconds == 60
     assert steps['hold'].wait.hold_mode == 'timed'

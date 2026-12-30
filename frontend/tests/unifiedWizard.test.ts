@@ -53,11 +53,12 @@ function wizard(options: { mode?: 'guided' | 'flex'; query?: Record<string, stri
   const store = options.store || new Map<string, string>()
   const posts: any[][] = []
   const gets: any[][] = []
+  const downloads: any[] = []
   const page = view('views/ExperimentWizardPage.vue', {
     '../experiment/multiFeed': multiFeed,
     '../experiment/batch': batch,
     '../experiment/testAutomation': timing,
-    '../experiment/guidedProgress': progress,
+    '../experiment/guidedProgress': { ...progress, downloadBatch: (content: any) => downloads.push(content) },
     '../composables/pendingConfirmation': confirmations,
     'vue-router': {
       useRoute: () => route,
@@ -79,7 +80,7 @@ function wizard(options: { mode?: 'guided' | 'flex'; query?: Record<string, stri
       removeItem: (key: string) => store.delete(key),
     },
   }, { mode: options.mode || 'guided' })
-  return { ...page, route, store, posts, gets }
+  return { ...page, route, store, posts, gets, downloads }
 }
 
 function fillWizard(state: any) {
@@ -140,6 +141,69 @@ test('multi mode keeps delayed lane offsets in the unified request', () => {
   } finally { page.dispose() }
 })
 
+for (const feedAnchor of ['hold', 'before_heat']) {
+  test(`reopening a migrated BA draft keeps the ${feedAnchor} delay and margin`, () => {
+    const store = new Map([[timing.testDraftKey, JSON.stringify({ ...legacyDraft(), feedAnchor })]])
+    const first = wizard({ mode: 'flex', query: { draft: 'test' }, store })
+    const request = plain(first.state.request())
+    first.dispose()
+    const second = wizard({ mode: 'flex', query: { draft: 'multi' }, store })
+    try {
+      assert.equal(second.state.error.value, '')
+      assert.equal(second.state.request().feed_order, 'BA')
+      assert.deepEqual(plain(second.state.request()), request)
+      second.state.feedMargin.value = 11
+      assert.equal(second.state.request().feed_margin_seconds, 11)
+    } finally { second.dispose() }
+  })
+}
+
+for (const order of ['BA','AB_parallel','A','B'] as const) {
+  test(`legacy ${order} history keeps both priming temperatures and correct preview timings`, async () => {
+    const axes = [[30],[31],[order==='B'?0:2],[order==='A'?0:3],[80],[10]]
+    const request = { axes, feed_order: order, feed_anchor: 'before_heat', delays_minutes: order==='BA'?[2]:[0],
+      feed_margin_seconds: 7, microwave_mode: 'auto_power', drain_direction:'CW', hot_feed_confirmed:true }
+    const draft = timing.testHistoryDraft(request, '旧实验')
+    const store = new Map([[timing.testDraftKey, JSON.stringify(draft)]])
+    const metadata = { guided_parameters: axes.flat(), feed_order: order, feed_anchor: request.feed_anchor,
+      delay_seconds: request.delays_minutes[0]! * 60, sample_index: 1 }
+    const p = wizard({ mode: 'flex', query: { draft: 'test' }, store, axios: {
+      post: async () => ({ data: { total_groups:1, recipes:[{metadata}] } }),
+    } })
+    try {
+      const s = p.state
+      assert.equal(s.error.value, '')
+      const data = plain(s.request())
+      assert.deepEqual(data.axes, axes)
+      assert.equal(data.feed_order, order)
+      assert.equal(data.drain_direction, 'CW')
+      assert.equal(data.hot_feed_confirmed, undefined)
+      assert.deepEqual(data.delays_minutes, request.delays_minutes)
+      await s.preview()
+      assert.equal(s.error.value, '')
+      assert.equal(s.reactionIndex.value, 4)
+      assert.equal(s.prepared.value.length, 2)
+      if (order==='BA') {
+        assert.match(s.legacyFeedLabel(metadata,'A'), /B.*2 分/)
+        assert.match(s.legacyFeedLabel({...metadata,feed_anchor:'hold'},'A'), /保温.*2 分/)
+      } else if (order==='AB_parallel') assert.match(s.legacyFeedLabel(metadata,'A'), /同时/)
+      else assert.match(s.legacyFeedLabel(metadata,order==='A'?'B':'A'), /不进料/)
+    } finally { p.dispose() }
+  })
+}
+
+test('legacy preview missing its timing information cannot be confirmed', async () => {
+  const store = new Map([[timing.testDraftKey, JSON.stringify({ ...legacyDraft(), feedAnchor: 'before_heat' })]])
+  const page = wizard({ mode:'flex', query:{draft:'test'}, store, axios:{
+    post:async()=>({ data:{total_groups:1, recipes:[{metadata:{guided_parameters:[30,31,2,3,80,10]}}]} }),
+  } })
+  try {
+    await page.state.preview()
+    assert.equal(page.state.plan.value, null)
+    assert.match(page.state.error.value, /时序/)
+  } finally { page.dispose() }
+})
+
 test('an existing canonical draft is never overwritten by legacy conversion', () => {
   const old = { version: 3, feedOrder: 'BA', feedAnchor: 'hold', feedMargin: 8, delayAxis: { mode: 'list', start: '', end: '', interval: '', list: '0, 2' }, microwaveMode: 'auto_power', experimentName: '旧', stage: 1,
     axes: [{ mode: 'fixed', start: 30, end: '', interval: '', list: '' }, { mode: 'fixed', start: 31, end: '', interval: '', list: '' }, { mode: 'fixed', start: 2, end: '', interval: '', list: '' }, { mode: 'fixed', start: 3, end: '', interval: '', list: '' }, { mode: 'fixed', start: 80, end: '', interval: '', list: '' }, { mode: 'fixed', start: 10, end: '', interval: '', list: '' }], fixed: [], priming: [], repeats: 1, speedA: 100, speedB: 100, initialization: [{ direction: 'Z', initialization_code: 0 }, { direction: 'Y', initialization_code: 1 }] }
@@ -190,8 +254,36 @@ test('flex start posts to the unified automation endpoint and preserves mode', a
     const post = page.posts.find(([url]) => url === '/api/test-automation/start')
     assert.ok(post)
     assert.equal(post[1].feed_order, 'multi')
+    assert.deepEqual(plain(page.route.query), { resume: '1', mode: 'flex', batch_id: 'B' })
   } finally { page.dispose() }
 })
+
+for (const action of ['pause', 'resume']) {
+  test(`stop preempts a pending ${action} and cannot be submitted twice`, async () => {
+    const slow = deferred(), stop = deferred(), posts: string[] = []
+    const page = wizard({ query: { batch_id: 'B' }, axios: {
+      post: (url: string) => { posts.push(url); return url.endsWith('/stop') ? stop.promise : slow.promise },
+      get: async () => ({ data: { batch_id: 'B', state: 'stopped' } }),
+    } })
+    try {
+      const s = page.state
+      s.batch.value = { batch_id: 'B', state: action==='pause'?'running':'paused' }
+      const first = s.control(action)
+      assert.equal(s.busy.value, true)
+      assert.equal(s.stopping.value, false)
+      const pending = s.control('stop')
+      assert.equal(s.stopping.value, true)
+      void s.control('stop')
+      stop.resolve({ data: { success: true } })
+      await pending
+      slow.resolve({ data: { success: true } })
+      await first
+      assert.deepEqual(posts, [`/api/guided/B/${action}`, '/api/guided/B/stop'])
+      assert.equal(s.batch.value.state, 'stopped')
+      assert.equal(s.stopping.value, false)
+    } finally { page.dispose() }
+  })
+}
 
 test('running batch controls retain the shared guided endpoint', async () => {
   const page = wizard({ mode: 'flex', query: { mode: 'flex', batch_id: 'B' }, axios: {
@@ -202,5 +294,44 @@ test('running batch controls retain the shared guided endpoint', async () => {
     page.state.batch.value = { batch_id: 'B', state: 'running' }
     await page.state.control('stop')
     assert.ok(page.posts.some(([url]) => url === '/api/guided/B/stop'))
+  } finally { page.dispose() }
+})
+
+test('completed wizard exports the exact batch once, refuses missing logs and ignores late downloads', async () => {
+  const batch = { batch_id: 'B', state: 'completed', phase: 'finishing', finalization: { status: 'completed' },
+    priming: { status: 'completed', run_id: 'P' }, groups: [{ state: 'completed', run_id: 'G' }] }
+  const runs = [{ run_id: 'P' }, { run_id: 'G', metadata: { batch_id: 'B' } }]
+  const plan = { batch_id: 'B', request: {}, priming: {}, recipes: [{}] }
+  const page = wizard({ query: { batch_id: 'B' }, axios: {
+    get: async (url: string, options?: any) => {
+      if (url === '/api/guided/B') return { data: batch }
+      if (url === '/api/guided/B/plan') return { data: plan }
+      if (url === '/api/experiments/history/runs') {
+        assert.equal(options.params.batch_id, 'B')
+        return { data: runs }
+      }
+      const run = runs.find(r => url === '/api/experiments/history/runs/' + r.run_id)
+      if (!run) throw Error('缺少本组日志')
+      return { data: run }
+    },
+  } })
+  try {
+    const s = page.state
+    await s.refresh()
+    await Promise.all([s.exportRecords(), s.exportRecords()])
+    assert.equal(page.downloads.length, 1)
+    assert.equal(page.downloads[0].batch_id, 'B')
+    assert.deepEqual(page.downloads[0].runs, runs)
+    const group = runs.pop()!
+    await s.exportRecords()
+    assert.match(s.exportError.value, /缺少本组日志/)
+    runs.push(group)
+    s.artNow.value = s.artReceived.value + 6001
+    await s.exportRecords()
+    s.artNow.value = s.artReceived.value
+    const pending = s.exportRecords()
+    page.unmount()
+    await pending
+    assert.equal(page.downloads.length, 1)
   } finally { page.dispose() }
 })

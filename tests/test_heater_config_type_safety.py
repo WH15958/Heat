@@ -1,12 +1,12 @@
 import math
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from pydantic import ValidationError
 
-from src.devices.heater import AIHeaterDevice
+from src.devices.heater import AIHeaterDevice, HeaterConfig
 from src.protocols.parameters import ParameterCode
 from src.utils.config import (
     ConfigManager,
@@ -89,6 +89,21 @@ BOOLEAN_CONFIG_FIELDS = [
 def test_heater_api_rejects_non_finite_temperature(temperature):
     with pytest.raises(ValidationError):
         SetTemperatureRequest.model_validate({"temperature": temperature})
+
+
+@pytest.mark.parametrize("decimal,expected", [(2, 2), (4, 1), (TimeoutError(), 1)])
+def test_connect_reads_model_and_precision_once_from_opening_protocol(monkeypatch, decimal, expected):
+    protocol = Mock(is_open=True)
+    protocol.read_parameter.side_effect = [(5167, None), decimal if isinstance(decimal, Exception) else (decimal, None)]
+    monkeypatch.setattr("src.devices.heater.AIBUSProtocol", Mock(return_value=protocol))
+    heater = AIHeaterDevice(HeaterConfig(device_id="heater1", connection_params={"port": "fake"}, decimal_places=1))
+
+    assert heater.connect() is True
+    assert heater.protocol is protocol
+    assert heater._model_code == 5167
+    assert heater._decimal_places == expected
+    assert protocol.read_parameter.call_args_list == [call(ParameterCode.MODEL_CODE), call(ParameterCode.D_P)]
+    protocol.write_parameter.assert_not_called()
 
 
 def _fake_heater():

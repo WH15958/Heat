@@ -22,7 +22,7 @@
 
 `GET /api/experiments/history/runs`返回摘要数组，支持`batch_id`筛选；不返回steps和sensor_data，单条详情接口仍返回完整日志。摘要缓存在日志目录summaries下，以源文件mtime_ns和size校验，旧日志首次懒生成，失败回退读取源文件；列表和详情文件IO离开事件循环。`GET /api/guided/batches`只返回列表字段，批次详情按需读取。
 
-`DELETE /api/guided/{batch_id}`删除整个终态且无需恢复的批次、关联日志和样品CSV行、plans与charts；在`_source_lock`内执行，批次文件最后删除，部分失败返回503并可重试。成功移除内存_batches及_engines入口。清空运行历史也调用整批删除；图表生成与批次删除共用锁，防止删除后重新生成缓存。
+`DELETE /api/guided/{batch_id}`删除整个终态且无需恢复的批次、关联日志和样品CSV行、plans与charts；在`_source_lock`内执行，删除前核对所有关联日志和样品批次归属。重复日志、归属冲突或缺少归属依据返回 409。样品在同一文件锁内检查并一次改写，最后删除批次文件。存储失败返回 503 并保留重试入口。成功移除内存_batches及_engines入口。清空运行历史也调用整批删除；图表生成与批次删除共用锁，防止删除后重新生成缓存。
 
 引导式四圈运动查询超时允许有上限的只读重查：每段单轴动作的双轴共享三次预算，每次超时仅追加查询一次，仅处理TimeoutError；剩余动作期限不足查询预算、停止代次改变或已断线时不重查。重查不重发运动、不延长原期限；重查本身失败或本段三次预算耗尽后再次超时则双轴停机。有效回复仍须通过状态、动作及到位校验，运动轴超时后重新累计三次稳定读回。动作status_retries保留本段每次重查的设备、端口、首次错误及结果，status_retry兼容保留最近一次记录；超时错误注明设备和端口。停止立即取消未发出的重查；已经进入同步串口读取时，STOP须等待该次读取返回或超时，不保证零等待。此策略仅完成软件验证，须现场空载确认停止延迟。
 
@@ -257,6 +257,8 @@ Windows 双击入口为 `start_heat.bat`，负责选择虚拟环境/Conda/PATH P
 - `src/experiment/engine.py`：状态机与 run 生命周期
 - `src/experiment/experiment_logger.py`：run / step 日志与持久化
 
+实验执行器把本次运行的停止检查传给同步的 `start_pump_channel`，在取得泵锁后、配置和读回期间以及 START 前与设备取消事件一并检查。已尝试启动的通道仍按现有流程停止并核验。
+
 普通实验、引导批次和微波托管的停止由各自持有的停止任务负责；调用方通过 `asyncio.shield` 等待，外部取消等待不会连带取消设备清理与最终持久化。停止或保存失败仍保留显式重试和恢复锁，不把调用方请求结束解释为停机成功；同步驱动及原有暂停语义不变。
 
 ### 3.3 设备与协议
@@ -387,7 +389,7 @@ Heat 现在把“设备身份解析”和“驱动按端口连接”分开处理
 
 手动页默认 1 个逻辑段，可添加至 5 段，只能移除末段。草稿段数不持久化，页面刷新恢复 1 段并只读恢复后端托管进度。`hostedMicrowavePayload` 校验所有使用段并转换时分秒为保温整秒；支持 `auto_power` / `manual_power` / `constant_rate`；恒速率每段另填升温时间。`configuredProgramKey` 是当前会话的预检查证据，模式、使用段参数、段数或连接变化即失效；迟到的校验响应不能恢复失效证据。预检查不访问硬件，启动后消费证据；网络重试沿用 `request_id` 防重放，重新检查产生新标识。
 
-电脑托管 API 前缀为 `/api/microwave-program/{device_id}`：`POST /preview` 仅编译校验；`POST /start` 接收 `request_id`（32位小写十六进制）、`mode`、`stages`（1–5个 `{temperature, hold_seconds, power_percent, ramp_seconds?}`）、可选 `heating_timeout`（默认600，1–3600秒）及显式 `hardware_confirmed=true`；`GET /current` 返回状态、逻辑段、阶段、错误和恢复/清理锁；`POST /stop` 停止本服务中的执行；`POST /acknowledge-interrupted` 要求 `{devices_stopped_confirmed: true}`，只解除现场确认后的锁，不重放。重复标识和相同请求返回原记录，参数不同返回409；旧标识即使完成、停止或解除锁定也不能再次执行。连接、有限非负温度、无故障、控制位清除和输出停止均需后端只读检查，不自动连接。
+电脑托管 API 前缀为 `/api/microwave-program/{device_id}`：`POST /preview` 仅编译校验；`POST /start` 接收 `request_id`（32位小写十六进制）、`mode`、`stages`（1–5个 `{temperature, hold_seconds, power_percent, ramp_seconds?}`）、可选 `heating_timeout`（默认600，1–3600秒）及显式 `hardware_confirmed=true`；`GET /current` 返回状态、逻辑段、阶段、错误和恢复/清理锁；`POST /stop` 停止本服务中的执行；`POST /acknowledge-interrupted` 要求同时提交 `/current` 返回的 `program_id` 和 `devices_stopped_confirmed: true`。缺少或格式错误的程序编号返回 422，程序与设备不匹配或锁已解除返回 409。仅解除该程序的锁，保留原 `error`，记录 UTC 时间 `acknowledged_at`。重复标识和相同请求返回原记录，参数不同返回409；旧标识即使完成、停止或解除锁定也不能再次执行。连接、有限非负温度、无故障、控制位清除和输出停止均需后端只读检查，不自动连接。
 
 `src/experiment/microwave_program.py` 使用既有 `ExperimentEngine`、`StepExecutor` 和运行日志：每个逻辑段编译 configure/start/monitored_hold/stop 四步，start 的到温等待要求目标±5℃连续稳定15秒，之后按设定时长普通计时保温。稳定期间越界或实际暂停重置稳定窗口；计时保温期间温度偏离仅提示记录，不冻结或清零计时。确认停止后切换下一目标。五个硬件段为同一目标及 `ramp_seconds + ceil(heating_timeout) + hold_seconds + 60` 秒保护时长（非恒速率的 ramp_seconds 为0），连续稳定包含在 heating_timeout 内，最大99时59分59秒，超出则写入前拒绝。启动后复核本次已知参数块，读回一致不能证明未公开的运行方案。段间停机，方案映射及计时重置仍须实机验收；原始REST/YAML不自动改用此计时策略。
 
@@ -677,7 +679,7 @@ GET `/api/guided/current`、`/api/guided/batches`、`/api/guided/{batch_id}` 返
 
 ### 引导批次预充接口与状态
 
-正式组的 `microwave_config` 与托管采用同样的五段覆盖策略：五段为当前组目标，保护时长 `ceil(heating_timeout) + hold_seconds + 60`；逐段写后读回，启动后再次有限读回本次参数块，不一致或读取失败则失败清理，不自动重写或重启。新编译流程到温等待为 `microwave_temperature_reached`、tolerance=3、seconds=30、timeout=heating_timeout，保温等待为 `microwave_monitored_hold`、目标温度、tolerance=3、hold_mode=timed、seconds=hold_seconds、timeout=hold_seconds（零秒时timeout=1），随后显式停止，不猜方案或起止段寄存器。新批次及导出YAML采用新规则，历史计划不改写；实际运行方案仍须厂家协议与实机确认。
+正式组的 `microwave_config` 与托管采用同样的五段覆盖策略：五段为当前组目标，保护时长 `ramp_seconds + ceil(heating_timeout) + hold_seconds + 60` 秒，非恒速率模式的 `ramp_seconds` 为 0；逐段写后读回，启动后再次有限读回本次参数块，不一致或读取失败则失败清理，不自动重写或重启。新编译的引导流程到温等待为 `microwave_temperature_reached`、tolerance=5、seconds=0、`at_or_above=true`、timeout=`minimum_seconds + heating_timeout`，恒速率的 `minimum_seconds` 为升温秒数，其他模式为0；保温等待为 `microwave_monitored_hold`、目标温度、tolerance=5、hold_mode=timed、seconds=hold_seconds、timeout=hold_seconds（零秒时timeout=1），随后显式停止，不猜方案或起止段寄存器。新批次及导出的引导计划采用新规则，历史计划不改写；实际运行方案仍须厂家协议与实机确认。
 
 引擎首次进入 completed/failed/stopped 时冻结 `progress.elapsed`，新运行启动时重置，暂停仍计入累计用时。批次检查点保存 progress，服务重启后可读取最后保存的用时。终态新建清空表单，沿用参数新建只复制保存值；两者清除名称、校验和启动确认，保留旧批次记录；恢复锁定沿用 acknowledge-interrupted，解除时保留原失败原因，不改写为服务中断。
 
@@ -693,9 +695,9 @@ GuidedRequest 新增 `prime_volume_a/b`（默认各 2 mL，须不超过实际泵
 
 ### 自动化保护等待与计时
 
-`StepExecutor` 在编排层执行 `microwave_monitored_hold`：复用已有每秒读取。`WaitCondition.hold_mode` 允许 qualified（默认）和 timed；qualified 保留旧目标YAML按相邻有效且达标样本累计的语义，越界不累计，实际暂停后重新建立采样边界；timed 按单调时钟普通计时，温度偏离只提示和记录。无目标旧YAML仍为纯计时监督。`microwave_temperature_reached.seconds` 表示连续稳定秒数，默认0兼容旧YAML；越界或实际暂停后重置稳定窗口，总到温超时包含稳定时间。新引导式和托管编译为目标±5℃稳定15秒后timed保温，温度调节和硬件控制判断不变。控制退出、状态未知、无效温度或故障始终先于完成判断；单次读取或采样间隔超过 `1 + 3 * microwave.config.timeout` 秒失败，默认7秒。保温计时及超时扣除实际暂停，引导式反应中的待处理暂停请求不扣时。失败返回False并进入既有清理与恢复锁。
+`StepExecutor` 在编排层执行 `microwave_monitored_hold`：复用已有每秒读取。`WaitCondition.hold_mode` 允许 qualified（默认）和 timed；qualified 保留旧目标YAML按相邻有效且达标样本累计的语义，越界不累计，实际暂停后重新建立采样边界；timed 按单调时钟普通计时，温度偏离只提示和记录。无目标旧YAML仍为纯计时监督。`microwave_temperature_reached.seconds` 表示连续稳定秒数，默认0兼容旧YAML；越界或实际暂停后重置稳定窗口，总到温超时包含稳定时间。`at_or_above=true` 只允许用于该等待，并将到温条件改为 `material_temperature >= target_temperature`；seconds=0 时首个有效达标样本立即通过。新引导式使用目标达到或超过即进入timed保温，恒速率仍先完成minimum_seconds；独立托管继续使用目标±5℃连续15秒。控制退出、状态未知、无效温度或故障始终先于完成判断；单次读取或采样间隔超过 `1 + 3 * microwave.config.timeout` 秒失败，默认7秒。保温计时及超时扣除实际暂停，引导式反应中的待处理暂停请求不扣时。失败返回False并进入既有清理与恢复锁。
 
-状态响应只增加可选字段：引导式 `progress.activity` 与托管 `activity` 含 `hold_mode`、`qualified_seconds`、`hold_in_band`、`hold_timeout_seconds`。timed 下 `qualified_seconds=null`，`elapsed_seconds`/`duration_seconds`/`remaining_seconds` 是普通保温计时，`hold_in_band` 仅作提示；qualified 的剩余按有效时间计算。稳定到温由已有稳定窗口读数展示，页面不自行累计。步骤结果保存 `hold_summary`，新流程metadata中的 `microwave_hold_policy` 保存稳定容差、30秒稳定要求及计时后温漂继续策略；旧记录缺字段按原有效保温信息展示，不改写历史。
+状态响应只增加可选字段：引导式 `progress.activity` 与托管 `activity` 含 `hold_mode`、`qualified_seconds`、`hold_in_band`、`hold_timeout_seconds`。timed 下 `qualified_seconds=null`，`elapsed_seconds`/`duration_seconds`/`remaining_seconds` 是普通保温计时，`hold_in_band` 仅作提示；qualified 的剩余按有效时间计算。需要稳定窗口的到温由已有稳定窗口读数展示，页面不自行累计。步骤结果保存 `hold_summary`，新引导流程metadata中的 `microwave_hold_policy` 保存 `at_or_above=true`、stable_seconds=0 及计时后温漂继续策略，托管metadata继续保存15秒稳定要求；旧记录缺字段按原有效保温信息展示，不改写历史。
 
 同步驱动的 `last_command_result` 保存配置块预期/实读、控制字及新鲜启动前后快照。启动顺序为读取空闲状态（控制关闭、无输出、无故障）→单独写模式位（START清零）→复查空闲→有限核对本次参数块→再次读取空闲→写模式位及START→既有有界启动确认→有限核对同一参数块及运行状态。模式位为只写，不用其回显或40114未知枚举确认实际模式；无固定延时、无后台轮询、无参数自动重写或启动重试。当前连接会话只在完整配置成功后保存预期寄存器；配置失败、参数核对失败或断开使其失效。无本会话配置的原始手动启动可沿用HMI，但标记 `configuration_verified=false`，不能声称方案已确认。设备管理器在原控制锁内进行有界核对，执行器透传停止检查回调；引擎停止请求或停止代次变化使尚未发出的核对读取取消，已在途的同步读取仍等待返回再清理；原布尔控制接口和REST请求不变。
 
@@ -722,7 +724,7 @@ GuidedRequest 新增 `prime_volume_a/b`（默认各 2 mL，须不超过实际泵
 
 引导式 `GuidedRequest.experiment_name` 必填：严格字符串，去除首尾空格后1–80个Unicode字符，拒绝控制字符、格式控制及行/段分隔符，允许重名。名称纳入请求签名，保存到批次/计划顶层及流程metadata；运行name分别为“名称 · 预充”和“名称 · 第 N 组”，沿用现有历史接口及导出。旧记录只读兼容，不自动补名称，不复用旧预充资格；新请求缺少名称返回422。ID生成规则不变。
 
-引导页使用 `?new=1` 标记新表单，独立于 `/api/guided/current` 返回的最近批次。终态轮询不覆盖新表单；运行/暂停、清理、恢复或持久化错误优先展示旧批次。每次刷新及显式切换递增响应序号，过期响应不得恢复参数。成功启动清除新建标记和本机草稿；刷新新建页按下述版本化草稿规则恢复输入。现场恢复确认只解除锁定并保留结果页，不自动续跑或创建新批次。
+引导页使用 `?new=1` 标记新表单，独立于 `/api/guided/current` 返回的最近批次。终态轮询不覆盖新表单；运行/暂停、清理、恢复或持久化错误优先展示旧批次。每次刷新及显式切换递增响应序号，过期响应不得恢复参数。启动成功和查看当前批次均传入 `resume=1` 和 `batch_id`，分组进料还传入 `mode=flex`。进度页单独跟踪停止请求，暂停、继续及其状态刷新期间允许发出停止。成功启动清除新建标记和本机草稿。刷新新建页按下述版本化草稿规则恢复输入。现场恢复确认只解除锁定并保留结果页，不自动续跑或创建新批次。
 
 
 ### 控制页批量连接协调
@@ -737,6 +739,8 @@ DeviceConnectionControls 统一连接按钮，利用页面提供的批量运行�
 
 `StepExecutor.activity_snapshot` 只复制执行时已有的观测；`ActivityProgress` 不访问设备。双路稳定循环记录实际稳定窗口，暂停清零；duration/monitored_hold 使用原暂停扣时单调时钟。泵在原 START 确认后记录单调时钟，reference=true 的剩余时长不因编排暂停冻结，也不参与完成判断。并行进料聚合子执行器已缓存的状态。切换步骤、装载新组时清除观测，步骤退出冻结快照，展示不改变驱动调用顺序或数量。引导层再按编译步骤生成动作说明，通用执行器不解释引导阶段。
 
+`turntable_settle` 的 `step_label` 按批次阶段区分首次回零前（`preparing`）、组间换瓶前（`indexing`）和收尾回零前（`finishing`）。`progress.activity.duration_seconds` 取自本批滴液时长，`remaining_seconds` 直接记录原等待循环扣除暂停后的剩余秒数。前端按快照向上取整显示，缺少计时或状态过期时不推算剩余时间。
+
 预充前到温快照的 `wait_type=heater_pair_reached` 表示两路温度按“≥各自目标”判断，不显示连续稳定倒计时；旧记录的 `heater_pair_stable` 继续按原容差和稳定时长展示。
 
 `guided_activity` 的降温说明读取本步骤 `wait.target_temperature`，旧45℃/55℃与新100℃分别显示；缺少有效目标时仅说明“设定降温条件”。旧预充稳定提示读取 `tolerance/seconds`，有效保温提示读取 `tolerance/timeout`，timeout 表示总等待上限，不固定追加10分钟。无目标的定时保温不宣称已经稳定到温。此层仅生成说明，不修改步骤、观测、控制阈值或设备调用；回归见 `tests/test_guided_progress.py`。
@@ -745,7 +749,7 @@ DeviceConnectionControls 统一连接按钮，利用页面提供的批量运行�
 
 前端保持 2 秒轮询，不自行递减动作剩余时间；独立检查距成功响应是否超过 6 秒。控制命令使用响应序号，停止可以覆盖待确认的暂停/继续；较早响应不得覆盖停止反馈。网络失败只通过读取核对，不自动重发。字段定位由本地校验及 422 loc 映射，设备/跨字段错误仍为页面提示。
 
-历史页支持 `/history?batch_id=...`。使用日志 metadata.batch_id 与批次保存的 priming.run_id、groups[].run_id 取并集，绝不通过实验名称猜测关联。批次导出逐条读取并核对全部 run_id，沿用 `{exported_at,count,runs}` JSON 格式（另带 batch_id）；缺记录或读取/持久化错误整体失败。旧记录无 activity 时沿用步骤名称，不制造读数。
+历史页支持 `/history?batch_id=...`。进度页的 `BatchCompletionPanel` 仅在当前批次状态有效且确认完成时显示，历史按钮跳转到 `/experiment/batch?view=history&batch_id=...`。完成总结和批次历史共用 `batchExport` 与 `downloadBatch`。按 `batch_id` 获取日志摘要，使用日志 `metadata.batch_id` 与批次保存的 `priming.run_id`、`groups[].run_id` 取并集，逐条读取并核对归属。导出 JSON 包含 `{exported_at,batch_id,batch,plan,count,runs}`。缺记录、编号冲突或读取、持久化错误均中止导出。切换批次后丢弃上一批次的下载响应。旧记录无 activity 时沿用步骤名称，不制造读数。
 
 
 ### 引导式流量排液的定时停止
@@ -809,9 +813,9 @@ DeviceConnectionControls 统一连接按钮，利用页面提供的批量运行�
 
 托管API路径不变，ProgramRequest.mode新增constant_rate；LogicalStage.ramp_seconds为可选正整数1–359999，恒速率每段必填，其他模式不使用。恒速率heating_timeout至少15秒。compile_steps复用configure_constant_rate，五槽均写入同一目标、升温时分秒及保护时间，启动核验和段间停机沿用原实现。
 
-GuidedRequest.microwave_mode接受auto_power/constant_rate/manual_power。新前端明确提交模式且默认constant_rate；缺省模式的旧请求按auto_power解释。axes前六项顺序不变，恒速率必须附加第七项升温分钟数组，手动功率必须附加第七项功率百分比数组（0–100整数），自动功率必须恰为六项。手动功率复用microwave.configure_manual，五槽升温及保温功率相同，holding_deviation=0；start明确使用manual_power，minimum_seconds=0，保护时长为ceil(heating_timeout)+hold_seconds+60。第七项为最内层条件轴，重复次数仍在完整条件后展开；容量、耗液、最多200组和实际瓶位限制均包含它。模式及对应的升温/功率轴自动纳入完整请求校验键和预充签名，不匹配的旧预充资格不可复用。
+GuidedRequest.microwave_mode接受auto_power/constant_rate/manual_power。新前端明确提交模式且默认constant_rate；缺省模式的旧请求按auto_power解释。axes前六项顺序不变，恒速率必须附加第七项升温分钟数组，手动功率必须附加第七项功率百分比数组（0–100整数），自动功率必须恰为六项。手动功率复用microwave.configure_manual，五槽升温及保温功率相同，holding_deviation=0；start明确使用manual_power，minimum_seconds=0、seconds=0、at_or_above=true，达到或超过目标后立即开始保温，保护时长为ceil(heating_timeout)+hold_seconds+60。第七项为最内层条件轴，重复次数仍在完整条件后展开；容量、耗液、最多200组和实际瓶位限制均包含它。模式及对应的升温/功率轴自动纳入完整请求校验键和预充签名，不匹配的旧预充资格不可复用。
 
-WaitCondition.minimum_seconds默认0，仅微波到温等待可设为正整秒。恒速率使用启动确认后开始的暂停感知单调时钟，计满minimum_seconds后才累计稳定15秒，等待timeout为升温秒数+heating_timeout。监督及停止检查在最短等待期间仍执行；不新增驱动轮询或电脑PID。activity新增ramp_seconds、ramp_remaining_seconds；非恒速率为null，终态冻结，进入保温步骤后清除。
+WaitCondition.minimum_seconds默认0，仅微波到温等待可设为正整秒。独立托管恒速率使用启动确认后开始的暂停感知单调时钟，计满minimum_seconds后再累计稳定15秒；引导式恒速率计满minimum_seconds后按`at_or_above=true`判断，达到或超过目标即进入保温。两者的等待timeout均为升温秒数+heating_timeout。监督及停止检查在最短等待期间仍执行；不新增驱动轮询或电脑PID。activity新增ramp_seconds、ramp_remaining_seconds；非恒速率为null，终态冻结，进入保温步骤后清除。
 
 正式组metadata记录microwave_mode、microwave_ramp_seconds（非恒速率为null）、microwave_power_percent（非手动功率为null），guided_parameters保留六项或扩展为七项；批次请求与托管各段保存原参数。历史显示、未执行组重建和条件复用兼容两种长度，不迁移既有日志/YAML。引导本机草稿格式升级version=3，保留heat.guided-draft.v1存储键以便发现旧草稿；version=1在内存迁移为auto_power、升温留空；version=2保留模式及升温条件，追加留空功率轴。草稿内部八轴分别保留升温/功率输入，请求只发送当前模式的六或七轴。恢复只带参数，不恢复校验、人工确认和预充资格。
 
@@ -834,7 +838,7 @@ GuidedRequest.drain_direction默认CCW；新建/重置前端一致，清洗进�
 
 接口返回共用的初始阶段 `initial_events`、总保温时长以及各组的 `hold_starts` 和 `hold_events`。两阶段分别使用相对秒数。每条事件记录该秒开始、完成及处理后仍在运行的端。行程换算复用当前模式 0 的整步取整。整个请求只在内存推演进料，独立于设备注册、七步批次执行及历史持久化。
 
-`POST /api/test-automation/preview` 校验批次并返回组计划和预充步骤。`POST /api/test-automation/start` 共用批次启动互斥、设备占用和恢复检查。请求在引导参数基础上增加 `feed_order`（A、B、AB、BA、AB_parallel）、`feed_anchor`（before_heat 或 hold）和 `delays_minutes` 数组。新页面 AB/BA 固定使用 hold；before_heat 保留兼容旧顺序进液记录。AB_parallel 沿用原引导配方的 syringe_pair.dispense，两路完成后才升温，要求 before_heat 和间隔 `[0]`。单路未用剂量轴为 `[0]`，间隔为 `[0]`。保温内进液还需提供 `hot_feed_confirmed: true`。`GET /api/test-automation/current` 返回本模式当前或最近批次。运行控制和历史日志沿用批次编号。
+`POST /api/test-automation/preview` 校验批次并返回组计划和预充步骤。`POST /api/test-automation/start` 共用批次启动互斥、设备占用和恢复检查。请求在引导参数基础上增加 `feed_order`（A、B、AB、BA、AB_parallel）、`feed_anchor`（before_heat 或 hold）和 `delays_minutes` 数组。统一向导按旧时序草稿的 `legacyTiming` 标记恢复 AB/BA 顺序、等待起点和间隔。`before_heat` 从第一路完成开始计时，`hold` 从正式保温开始计时。双路确认表按 `guided_parameters` 的前四项显示两路温度和剂量，按 `feed_order`、`feed_anchor` 和 `delay_seconds` 标注进料时刻。AB_parallel 沿用原引导配方的 syringe_pair.dispense，两路完成后才升温，要求 before_heat 和间隔 `[0]`。单路未用剂量轴为 `[0]`，间隔为 `[0]`。保温内进液还需提供 `hot_feed_confirmed: true`。`GET /api/test-automation/current` 返回本模式当前或最近批次。运行控制和历史日志沿用批次编号。
 
 保温内第二路的 `hold_feed` 参数只用于测试批次内部计划。专用执行器在有效微波状态采样后下发进液，复用泵所有权与停止代次校验。微波监督、进液结果和保温截止时间分别检查。普通执行器载入带该标记的流程时报错。同步设备驱动与串口资源管理沿用现有实现。
 

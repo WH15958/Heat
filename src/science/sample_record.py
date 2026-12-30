@@ -94,16 +94,32 @@ def existing_sample_ids(*, strict: bool = False) -> set:
     return ids
 
 
-def _remove_sample_records_for_run_ids_unlocked(run_ids: Iterable[str]) -> int:
+def _remove_sample_records_for_run_ids_unlocked(run_ids: Iterable[str], batch_id, log_owners) -> int:
     run_ids = {str(run_id).strip() for run_id in run_ids if str(run_id).strip()}
-    if not run_ids or not SAMPLES_CSV.exists():
+    if not run_ids:
         return 0
 
     temp_path = SAMPLES_CSV.with_suffix(SAMPLES_CSV.suffix + ".tmp")
     try:
         fieldnames, rows = _read_sample_rows()
+        if batch_id is not None:
+            # A legacy row or log without a batch ID needs corroboration from the other file.
+            verified = {rid for rid, owner in log_owners.items() if owner == batch_id}
+            for row in rows:
+                rid = row['run_id'].strip()
+                if rid not in run_ids:
+                    continue
+                owner = row.get('batch_id', '').strip()
+                if owner == batch_id:
+                    verified.add(rid)
+                elif owner or log_owners.get(rid) != batch_id:
+                    raise ValueError("样品与批次归属不一致或无法确认，已保留原记录")
+            if set(log_owners) - verified:
+                raise ValueError("运行日志的批次归属无法确认，已保留原记录")
         kept_rows = [row for row in rows if row['run_id'].strip() not in run_ids]
         removed = len(rows) - len(kept_rows)
+        if not removed:
+            return 0
 
         with open(temp_path, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -114,8 +130,7 @@ def _remove_sample_records_for_run_ids_unlocked(run_ids: Iterable[str]) -> int:
             os.fsync(f.fileno())
         os.replace(temp_path, SAMPLES_CSV)
 
-        if removed:
-            logger.info(f"Removed {removed} sample records for deleted runs")
+        logger.info(f"Removed {removed} sample records for deleted runs")
         return removed
     except Exception as e:
         logger.error(f"Failed to remove sample records from {SAMPLES_CSV}: {e}")
@@ -127,9 +142,9 @@ def _remove_sample_records_for_run_ids_unlocked(run_ids: Iterable[str]) -> int:
             pass
 
 
-def remove_sample_records_for_run_ids(run_ids: Iterable[str]) -> int:
+def remove_sample_records_for_run_ids(run_ids: Iterable[str], *, batch_id=None, log_owners=None) -> int:
     with _SAMPLE_FILE_LOCK:
-        return _remove_sample_records_for_run_ids_unlocked(run_ids)
+        return _remove_sample_records_for_run_ids_unlocked(run_ids, batch_id, log_owners or {})
 
 
 def _write_sample_record_unlocked(

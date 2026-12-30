@@ -65,10 +65,39 @@ def test_delete_batch_removes_both_histories(batch_files):
     assert not list(guided.BATCH_DIR.rglob('*.json'))
 
 
+@pytest.mark.parametrize('owner,missing', [('other', True), ('other', False), ('', True)])
+def test_delete_batch_checks_all_sample_owners_before_modifying_history(batch_files, owner, missing):
+    from src.science import sample_record as samples
+    batch_id, path, record = batch_files
+    first, second = record['priming']['run_id'], record['groups'][0]['run_id']
+    assert samples.write_sample_record(first, dict(sample_id='first', batch_id=batch_id))
+    assert samples.write_sample_record(second, dict(sample_id='second', batch_id=owner))
+    if missing:
+        (logs.LOGS_DIR / (second + '_test.json')).unlink()
+    paths = [path, samples.SAMPLES_CSV, *logs.LOGS_DIR.glob('*.json')]
+    original = {p: p.read_bytes() for p in paths}
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.delete_batch(batch_id))
+    assert error.value.status_code == 409
+    assert all(p.read_bytes() == data for p, data in original.items())
+
+
+def test_delete_batch_recovers_missing_log_only_for_owned_samples(batch_files):
+    from src.science import sample_record as samples
+    batch_id, _, record = batch_files
+    first, second = record['priming']['run_id'], record['groups'][0]['run_id']
+    assert samples.write_sample_record(first, dict(sample_id='legacy'))
+    assert samples.write_sample_record(second, dict(sample_id='second', batch_id=batch_id))
+    assert samples.write_sample_record('other', dict(sample_id='keep', batch_id='other'))
+    (logs.LOGS_DIR / (second + '_test.json')).unlink()
+    assert asyncio.run(api.delete_batch(batch_id))['success']
+    assert samples.existing_sample_ids(strict=True) == {'keep'}
+
+
 def test_delete_failure_keeps_retry_anchor(batch_files, monkeypatch):
     batch_id, path, _ = batch_files
     original = logs.remove_sample_records_for_run_ids
-    def fail(ids):
+    def fail(ids, **kwargs):
         raise OSError('locked CSV')
     monkeypatch.setattr(logs, 'remove_sample_records_for_run_ids', fail)
     with pytest.raises(HTTPException) as error:
@@ -95,6 +124,21 @@ def test_clear_all_also_removes_batch_archives(batch_files, monkeypatch):
     result = asyncio.run(experiments.delete_all_history_runs())
     assert result['deleted_count'] == 2
     assert not api.records() and not logs.list_experiment_runs()
+
+
+def test_foreign_log_cannot_appear_in_batch_history_or_be_deleted(batch_files):
+    from src.web.api import experiments
+    batch_id, path, record = batch_files
+    log = write_run(logs.LOGS_DIR, record['groups'][0]['run_id'], 'other')
+    original = log.read_bytes()
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(experiments.get_history_runs(batch_id))
+    assert error.value.status_code == 503
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.delete_batch(batch_id))
+    assert error.value.status_code == 409
+    assert path.exists() and log.read_bytes() == original
+    assert len(logs.list_experiment_runs()) == 2
 
 
 def test_api_batch_filter_includes_legacy_linked_runs(batch_files):

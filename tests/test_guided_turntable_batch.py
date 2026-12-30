@@ -515,19 +515,31 @@ def test_preparation_valve_failure_does_not_home_or_consume_precursors(monkeypat
     asyncio.run(run())
 
 
-def test_drip_wait_excludes_pause_and_consumes_scheduler_delay(monkeypatch):
+@pytest.mark.parametrize('phase, label', [
+    ('preparing', '首次回零前等待滴液'),
+    ('indexing', '换瓶前等待滴液'),
+    ('finishing', '收尾回零前等待滴液'),
+])
+def test_drip_wait_excludes_pause_and_consumes_scheduler_delay(monkeypatch, phase, label):
     async def run():
         batch = guided.GuidedBatch(FakeManager(), spec(turntable_drip_seconds=.2))
         batch.state = guided.ExperimentState.RUNNING
-        batch.record['phase'] = 'indexing'
+        batch.record['phase'] = phase
         clock = SimpleNamespace(now=0.0, sleeps=0)
         monkeypatch.setattr(guided, 'time', SimpleNamespace(monotonic=lambda: clock.now))
         async def sleep(seconds):
+            progress = batch.snapshot()['progress']
+            assert progress['step_id'] == 'turntable_settle'
+            assert progress['step_label'] == label
+            assert progress['activity']['duration_seconds'] == .2
+            assert progress['activity']['remaining_seconds'] == pytest.approx(.2 if not clock.sleeps else .15)
             clock.now += seconds
             clock.sleeps += 1
             if clock.sleeps == 1:
                 await batch.pause()
+                paused = batch.snapshot()['progress']
                 clock.now += 50
+                assert batch.snapshot()['progress'] == paused
                 await batch.resume()
             else:
                 clock.now += 5  # A scheduling stall consumes the remaining wait.
@@ -535,6 +547,7 @@ def test_drip_wait_excludes_pause_and_consumes_scheduler_delay(monkeypatch):
         await batch.settle()
         assert clock.sleeps == 2
         assert clock.now == pytest.approx(55.1)
+        assert batch.snapshot()['progress']['activity']['remaining_seconds'] == 0
         assert not batch.dm.calls
     asyncio.run(run())
 

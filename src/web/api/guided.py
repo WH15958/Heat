@@ -291,7 +291,7 @@ async def delete_batch(batch_id: str):
 
 
 async def delete_batch_locked(batch_id: str):
-    from src.experiment.experiment_logger import list_experiment_runs, delete_experiment_run, get_experiment_run
+    from src.experiment.experiment_logger import list_experiment_runs, delete_batch_runs
     record = read_record(batch_id)
     live = _batches.get(batch_id)
     state = live.snapshot() if live else record
@@ -305,12 +305,10 @@ async def delete_batch_locked(batch_id: str):
         ids.update(g["run_id"] for g in record.get("groups", []) if g.get("run_id"))
         if record.get("priming", {}).get("run_id"):
             ids.add(record["priming"]["run_id"])
-        for run_id in ids:
-            run = get_experiment_run(run_id)
-            if run and run.get("metadata", {}).get("batch_id") not in (None, batch_id):
-                raise HTTPException(409, "批次关联记录不一致，拒绝删除其他批次记录")
-        for run_id in ids:
-            delete_experiment_run(run_id)
+        try:
+            delete_batch_runs(batch_id, ids)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         for folder in ("charts", "plans"):
             (guided.BATCH_DIR / folder / (batch_id + ".json")).unlink(missing_ok=True)
         # Keep the batch as a retry anchor until all linked files are removed.

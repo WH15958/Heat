@@ -158,6 +158,11 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
         minimum_seconds = _validate_nonnegative_finite_number(
             wait_data.get("minimum_seconds", 0), "wait.minimum_seconds", step_label
         )
+        at_or_above = wait_data.get("at_or_above", False)
+        if type(at_or_above) is not bool:
+            raise ValueError(f"Invalid wait.at_or_above for step {step_label}: expected bool")
+        if "at_or_above" in wait_data and wait_type_name != "microwave_temperature_reached":
+            raise ValueError("wait.at_or_above 仅用于微波到温等待")
         if minimum_seconds and (wait_type_name != "microwave_temperature_reached"
                                 or minimum_seconds != round(minimum_seconds)
                                 or minimum_seconds + seconds > timeout):
@@ -189,6 +194,7 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
             targets=wait_data.get("targets", []),
             hold_mode=wait_data.get("hold_mode", "qualified"),
             minimum_seconds=minimum_seconds,
+            at_or_above=at_or_above,
         )
         action_type = ACTION_MAP.get(s.get("type", ""))
         if action_type is None:
@@ -228,9 +234,9 @@ def parse_experiment_data(data, filename: str = "untitled.yaml", *, validate_dev
         step_ids.add(step_id)
 
         on_error = s.get("on_error", "stop")
-        if wait_type_name == "microwave_temperature_reached" and (seconds > 0 or minimum_seconds > 0):
+        if wait_type_name == "microwave_temperature_reached" and (at_or_above or seconds > 0 or minimum_seconds > 0):
             if not enabled or on_error != "stop":
-                raise ValueError("微波稳定到温等待必须启用且失败停止（on_error=stop）")
+                raise ValueError("微波到温等待必须启用且失败停止（on_error=stop）")
         if wait_type_name == "microwave_monitored_hold":
             if wait.hold_mode not in ("qualified", "timed"):
                 raise ValueError("微波保温 hold_mode 必须为 qualified 或 timed")

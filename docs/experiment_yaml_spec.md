@@ -580,7 +580,7 @@ steps:
     timeout: 600
 ```
 
-引导式每组使用 ±5℃、连续30秒，约每秒读取一次各参与端温度；任一路越界或暂停后重新计时。稳定时长与总超时使用单调时钟，总超时扣除实际暂停。读取失败、非有限或无效温度及超时均停止实验，停止请求可中断等待。原 `temperature_reached` 单设备等待语义不变。
+引导式每组使用 ±5℃、连续30秒，约每秒读取一次各参与端温度；任一路越界或暂停后重新计时。稳定时长与总超时使用单调时钟，总超时扣除实际暂停。读取失败、参与端返回非空 `alarms`、非有限或无效温度及超时均停止实验，停止请求可中断等待。原 `temperature_reached` 单设备等待语义不变。
 
 ### 加热器到温等待 `heater_pair_reached`
 
@@ -600,7 +600,7 @@ steps:
     timeout: 3600
 ```
 
-复用双路稳定等待的读取频率及错误检查：实际暂停期间不读取或通过等待，总超时扣除暂停；读取失败、故障、无效温度及超时均失败，停止可中断。该门槛不包含后续保温时长，需另接 `duration` 等待。旧 `heater_pair_stable` YAML 的对称容差及稳定计时语义不变。
+复用双路稳定等待的读取频率及错误检查：实际暂停期间不读取或通过等待，总超时扣除暂停；读取失败、故障、任一参与端有报警（包括输入超量程 `orAL`）、无效温度及超时均失败，停止可中断。该门槛不包含后续保温时长，需另接 `duration` 等待。旧 `heater_pair_stable` YAML 的对称容差及稳定计时语义不变。
 
 ### 5.4 `pump_complete`
 
@@ -631,13 +631,15 @@ steps:
 | `target_temperature` | 是 | 目标温度 |
 | `tolerance` | 否 | 容差，默认 `1.0` |
 | `seconds` | 否 | 目标容差内连续稳定秒数，默认 `0`，兼容旧YAML的首次到温即通过 |
+| `at_or_above` | 否 | 设为 `true` 时按实测物料温度达到或超过目标判断，默认 `false`；仅用于该等待 |
 | `minimum_seconds` | 否 | 开始判断稳定到温前的最短等待整秒数，默认 `0`；恒速率生成流程填入升温秒数 |
 | `timeout` | 否 | 超时秒数，默认 `3600` |
 
 说明：
 
 - 判断逻辑基于 `DeviceManager.read_microwave_data()` 返回的 `material_temperature`
-- `seconds > 0` 时，越界或实际暂停后重新累计连续稳定时间；总到温超时包含稳定时间。新引导式及托管流程使用目标±5℃、连续15秒。
+- `seconds > 0` 时，越界或实际暂停后重新累计连续稳定时间；总到温超时包含稳定时间。`at_or_above: true` 时改用 `material_temperature >= target_temperature`，`seconds=0` 时首个有效达标样本立即通过，非零 `seconds` 仍要求连续保持该条件。独立托管流程继续使用目标±5℃连续15秒；新引导式使用 `at_or_above: true`、`seconds=0`，恒速率仍先完成 `minimum_seconds`。
+- 只要 `at_or_above` 为 `true`、`seconds` 大于 0 或 `minimum_seconds` 大于 0 中有一项成立，步骤就必须启用且使用 `on_error: stop`。单次读取或相邻采样间隔超过通信时限时失败。时限为 1 秒加 3 倍设备通信超时，默认 7 秒。
 - 超时会导致步骤失败
 - stop 会中断该等待
 
@@ -954,7 +956,7 @@ interval_time: 0
 
 `hold_mode` 可填 `qualified`（默认）或 `timed`。`qualified` 保留旧目标YAML的有效保温：相邻两次有效采样均在目标容差内才累计区间，越界暂停累计、回温后继续，暂停后不跨暂停连接采样。`timed` 按设定时长普通计时，温度偏离仍提示和记录，不冻结、不清零计时；它不改变仪器温控，也不取消故障与控制状态监督。无目标旧YAML继续纯计时监督。
 
-新生成的引导式和托管流程先用 `microwave_temperature_reached` 在目标±5℃连续稳定15秒（seconds=15）；越界或实际暂停后重置稳定窗口，连续稳定包含在原到温超时内。通过后采用 `hold_mode: timed`，不再增加600秒回温等待。例如：
+独立托管流程先用 `microwave_temperature_reached` 在目标±5℃连续稳定15秒（`seconds=15`）；越界或实际暂停后重置稳定窗口，连续稳定包含在原到温超时内。新生成的引导式流程使用 `at_or_above: true` 和 `seconds: 0`，实测物料温度达到或超过目标后立即进入 `hold_mode: timed` 保温，恒速率另受 `minimum_seconds` 约束。通过后不再增加600秒回温等待。例如：
 
 ```yaml
 - id: hold
@@ -972,7 +974,7 @@ interval_time: 0
 
 填写目标时必须明确填写 `tolerance` 和 `timeout`，数值须有效非负，超时须为正且不小于 `seconds`；timed 示例将 timeout 设为 seconds，零秒保温使用正数timeout（新流程取1秒），仍先核验有效状态。默认qualified不会自动套用新稳定等待或改成普通计时；旧YAML须显式改写才能切换策略。实际暂停不计入两种保温计时及超时。`metadata.microwave_hold_policy` 记录新流程的稳定容差、15秒稳定要求、定时方式及计时后温漂继续规则；旧历史不改写。
 
-新流程设备计时须覆盖升温和连续稳定等待、普通保温及保护余量。引导式五个所选模式硬件段使用同一目标及 `升温秒数 + ceil(heating_timeout) + 保温秒数 + 60` 秒保护时长（自动功率的升温秒数为0）；托管模式采用同一规则，超出99小时59分59秒在写入前拒绝。搭建式不自动扩展硬件段，由编排者配置。`microwave.start` 先读取并确认空闲、无输出、无故障，单独选择模式后复查空闲及本次参数块，再复查空闲并发送START；启动确认后还会有限读回同一参数块和运行状态。不一致或读回失败不能开始保温，且不自动重新写入或重启。读取及写入边界检查停止请求，失败进入引擎清理；新增等待字段可选，旧YAML默认语义保留。读回一致仅证明已知参数区一致，不能证明未公开的本机运行方案；只写模式位和未知模式原码不能用于确认实际执行模式。
+新流程设备计时须覆盖升温（如有）、到温等待上限、普通保温及保护余量。引导式五个所选模式硬件段使用同一目标及 `升温秒数 + ceil(heating_timeout) + 保温秒数 + 60` 秒保护时长（自动功率和手动功率的升温秒数为0）；托管模式采用同一规则，超出99小时59分59秒在写入前拒绝。搭建式不自动扩展硬件段，由编排者配置。`microwave.start` 先读取并确认空闲、无输出、无故障，单独选择模式后复查空闲及本次参数块，再复查空闲并发送START；启动确认后还会有限读回同一参数块和运行状态。不一致或读回失败不能开始保温，且不自动重新写入或重启。读取及写入边界检查停止请求，失败进入引擎清理；新增等待字段可选，旧YAML默认语义保留。读回一致仅证明已知参数区一致，不能证明未公开的本机运行方案；只写模式位和未知模式原码不能用于确认实际执行模式。
 
 普通 `duration` 保持普通等待语义，不提供微波故障监督。所有固定等待及通用等待超时采用单调时钟，按实际经过时间计算，调度延迟不补时，实际暂停不计时。引导式微波启动后，暂停请求只设置 `pause_pending=true`，升温和保护保温继续计时及监督；显式停止微波后才真正暂停。停止请求始终可中断。搭建式保持原暂停语义，不自动采用整段反应延后暂停策略。
 
@@ -1032,13 +1034,14 @@ wait:
   target_temperature: 70
   tolerance: 5
   minimum_seconds: 300
-  seconds: 15
+  seconds: 0
+  at_or_above: true
   timeout: 900
 ```
 
-minimum_seconds必须为非负有限整秒，非零时只允许用于microwave_temperature_reached；minimum_seconds + seconds不得超过timeout。非零minimum_seconds或稳定seconds要求步骤启用且on_error为stop。从进入该等待（启动动作确认后）计满minimum_seconds才开始累计稳定时间；最短等待期间仍读取并监督微波状态，实际暂停扣时，停止可中断。引导式待暂停沿用反应完成后再暂停的规则。旧YAML省略该字段按0解释。
+minimum_seconds必须为非负有限整秒，非零时只允许用于microwave_temperature_reached；minimum_seconds + seconds不得超过timeout。`at_or_above`必须为布尔值且只允许用于microwave_temperature_reached。引导式恒速率从启动动作确认后计满minimum_seconds，随后以实测温度达到或超过目标作为到温门槛并立即开始保温，不累计15秒稳定窗口；独立托管恒速率仍在minimum_seconds后累计15秒稳定时间。最短等待期间仍读取并监督微波状态，实际暂停扣时，停止可中断。引导式待暂停沿用反应完成后再暂停的规则。旧YAML省略新增字段按原语义执行。
 
-引导metadata的guided_parameters在恒速率下追加第七项升温分钟数，前六项不变；新增microwave_mode及microwave_ramp_seconds供追踪。手动功率下第七项是功率百分比（0–100整数），同时记录microwave_power_percent；升温时间与功率由microwave_mode区分，自动功率仍为六项。手动功率生成microwave.configure_manual，五槽heating_power_percent和holding_power_percent均取该组功率，holding_deviation为0；随后microwave.start明确mode: manual_power，到温等待minimum_seconds为0、稳定15秒后正式保温。新建引导排液方向默认CCW，预充、产物、清洗排液均使用同一显式方向；历史YAML不改写。
+引导metadata的guided_parameters在恒速率下追加第七项升温分钟数，前六项不变；新增microwave_mode及microwave_ramp_seconds供追踪。手动功率下第七项是功率百分比（0–100整数），同时记录microwave_power_percent；升温时间与功率由microwave_mode区分，自动功率仍为六项。手动功率生成microwave.configure_manual，五槽heating_power_percent和holding_power_percent均取该组功率，holding_deviation为0；随后microwave.start明确mode: manual_power，到温等待minimum_seconds为0、seconds=0、at_or_above=true，达到或超过目标后正式保温。新建引导排液方向默认CCW，预充、产物、清洗排液均使用同一显式方向；历史YAML不改写。
 
 
 ### 测试自动化的内部计划与追踪字段

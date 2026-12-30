@@ -3,7 +3,7 @@ import copy
 from datetime import datetime, timezone
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from src.devices.relay_valve import RelayValveDevice
 from src.devices.base_device import DeviceConfig
@@ -1371,6 +1371,7 @@ class DeviceManager:
         repeat_count: Optional[int] = None,
         interval_time: Optional[float] = None,
         interval_time_unit: Optional[int] = None,
+        stop_requested: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """启动蠕动泵通道
 
@@ -1389,6 +1390,7 @@ class DeviceManager:
             repeat_count: 重复次数 (0=无限, 1-9999)
             interval_time: 间隔时间
             interval_time_unit: 间隔时间单位 (0=sec, 1=min, 2=hour)
+            stop_requested: 所属实验的停止检查，独立于设备停止代次
 
         Returns:
             bool: 启动成功返回True
@@ -1401,6 +1403,8 @@ class DeviceManager:
             raise ValueError(f"Pump not found: {device_id}")
         if not (1 <= channel <= 4):
             raise ValueError(f"Invalid channel: {channel}, must be 1-4")
+        if stop_requested and stop_requested():
+            return False
         start_generation = self._pump_start_generation(device_id)
         if start_generation is None:
             logger.warning(f"Pump {device_id} CH{channel}: start rejected during global stop")
@@ -1461,7 +1465,7 @@ class DeviceManager:
                 pump, device_id, channel, flow_rate, direction, mode,
                 run_time, dispense_volume, tube_model, flow_unit, time_unit,
                 volume_unit, repeat_count, interval_time, interval_time_unit,
-                abort_event,
+                abort_event, stop_requested,
             )
         finally:
             if pump_lock:
@@ -1472,14 +1476,20 @@ class DeviceManager:
                                    run_time, dispense_volume, tube_model=None, flow_unit=None,
                                    time_unit=None, volume_unit=None, repeat_count=None,
                                    interval_time=None, interval_time_unit=None,
-                                   abort_event=None) -> bool:
+                                   abort_event=None, stop_requested=None) -> bool:
         from src.protocols.pump_params import FlowUnit, PumpRunMode, TimeUnit, VolumeUnit
 
+        def cancelled():
+            return ((abort_event is not None and abort_event.is_set())
+                    or (stop_requested is not None and stop_requested()))
+
+        if cancelled():
+            return False
         if not pump.stop_channel(channel):
             logger.warning(f"Pump {device_id} CH{channel} pre-configuration stop failed")
             return False
         time.sleep(0.2)
-        if abort_event and abort_event.is_set():
+        if cancelled():
             logger.warning(f"Pump {device_id} CH{channel}: start cancelled after stop")
             return False
 
@@ -1514,7 +1524,7 @@ class DeviceManager:
         else:
             logger.warning(f"Pump {device_id} CH{channel} tube_model not set, flow rate range may be limited")
 
-        if abort_event and abort_event.is_set():
+        if cancelled():
             logger.warning(f"Pump {device_id} CH{channel}: start cancelled after tube setup")
             return False
 
@@ -1544,12 +1554,12 @@ class DeviceManager:
         return self._start_pump_verified(
             pump, device_id, channel, mode, flow_rate, effective_flow_unit,
             run_time, effective_time_unit, dispense_volume, effective_volume_unit,
-            repeat_count, interval_time, effective_interval_time_unit, abort_event,
+            repeat_count, interval_time, effective_interval_time_unit, cancelled,
         )
 
     def _start_pump_verified(self, pump, device_id, channel, mode, flow_rate, flow_unit,
                              run_time, time_unit, dispense_volume, volume_unit,
-                             repeat_count, interval_time, interval_time_unit, abort_event) -> bool:
+                             repeat_count, interval_time, interval_time_unit, cancelled) -> bool:
         """Configure only the selected mode's inputs, then verify before/after START.
 
         LabSmart manual p7: mode 1 derives speed from volume/time and may adjust
@@ -1585,9 +1595,6 @@ class DeviceManager:
                                (103, int(interval_time_unit), False, "间隔单位（0=秒,1=分钟,2=小时）")])
         if mode != PumpRunMode.TIME_QUANTITY:
             operations.append(("流量及单位", pump.set_flow_rate, (channel, flow_rate, flow_unit)))
-
-        def cancelled():
-            return abort_event is not None and abort_event.is_set()
 
         def fail(reason):
             error = f"通道 {channel}：{stage}失败：{reason}"

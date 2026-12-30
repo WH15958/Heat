@@ -40,20 +40,29 @@ def run_step(executor, condition):
         ActionType.WAIT, wait=condition)))
 
 
-@pytest.mark.parametrize('source', ['guided', 'program'])
-@pytest.mark.parametrize('profile', ['lower', 'upper', 'outside', 'reset', 'late'])
-def test_generated_microwave_gate_uses_five_degrees_and_fifteen_seconds(monkeypatch, source, profile):
-    from src.experiment import guided, microwave_program
+@pytest.mark.parametrize('temperature, expected', [(79.99, False), (80, True), (85, True)])
+def test_guided_generated_microwave_gate_starts_at_or_above_target(monkeypatch, temperature, expected):
+    from src.experiment import guided
     from test_guided import spec
 
-    if source == 'guided':
-        request = spec(axes=[[30], [30], [0.1], [0.2], [80], [0]], heating_timeout=30)
-        steps = parse_experiment_data(guided.recipe(request.rows()[0], request, 'test', 0))['steps']
-        condition = next(s.wait for s in steps if s.id == 'microwave_start')
-    else:
-        request = microwave_program.ProgramRequest(request_id='a'*32, mode='auto_power',
-            stages=[dict(temperature=80, hold_seconds=0)], heating_timeout=30)
-        condition = microwave_program.compile_steps('microwave1', request)[1].wait
+    request = spec(axes=[[30], [30], [0.1], [0.2], [80], [0]], heating_timeout=30)
+    steps = parse_experiment_data(guided.recipe(request.rows()[0], request, 'test', 0))['steps']
+    condition = next(s.wait for s in steps if s.id == 'microwave_start')
+    assert (condition.seconds, condition.at_or_above) == (0, True)
+    clock = fake_clock(monkeypatch)
+    executor = execution.StepExecutor(SimpleNamespace(read_microwave_data=lambda did: state(temperature)))
+    assert run_step(executor, condition) is expected
+    assert clock.now == 0 if expected else 30 <= clock.now < 31
+
+
+@pytest.mark.parametrize('profile', ['lower', 'upper', 'outside', 'reset', 'late'])
+def test_managed_program_gate_keeps_five_degrees_and_fifteen_seconds(monkeypatch, profile):
+    from src.experiment import microwave_program
+
+    request = microwave_program.ProgramRequest(request_id='a'*32, mode='auto_power',
+        stages=[dict(temperature=80, hold_seconds=0)], heating_timeout=30)
+    condition = microwave_program.compile_steps('microwave1', request)[1].wait
+    assert (condition.seconds, condition.at_or_above) == (15, False)
     clock = fake_clock(monkeypatch)
     def read(device_id):
         temperature = 75 if profile == 'lower' else 85
@@ -180,6 +189,20 @@ def test_stability_late_data_cannot_complete_the_gate(monkeypatch, kind):
     assert not run_step(executor, stable())
     assert clock.now < 30
     assert '通讯预算' in executor.last_error
+
+
+@pytest.mark.parametrize('kind', ['read', 'gap', 'boundary'])
+def test_immediate_entry_still_supervises_communication(monkeypatch, kind):
+    clock = fake_clock(monkeypatch, stall=8 if kind == 'gap' else 0)
+    def read(device_id):
+        if kind == 'gap':
+            return state(59 if clock.now == 0 else 60)
+        clock.now += 7 if kind == 'boundary' else 8
+        return state()
+    executor = execution.StepExecutor(SimpleNamespace(read_microwave_data=read))
+    assert run_step(executor, stable(seconds=0, at_or_above=True)) is (kind == 'boundary')
+    if kind != 'boundary':
+        assert '通讯预算' in executor.last_error
 
 
 def test_old_temperature_wait_retains_immediate_entry_default(monkeypatch):

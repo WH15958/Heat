@@ -92,7 +92,7 @@ import { conditionLabel, guidedMultiDraftKey, legacyGuidedDraftKey, multiDraftKe
 import { testDraftKey, testHistoryDraft, testHistoryGroups, feedClock, feedOrderLabel } from '../experiment/testAutomation'
 import BatchHistoryCharts from '../components/BatchHistoryCharts.vue'
 import { collectionLocationLabel } from '../experiment/guidedCollection'
-import { batchExport, batchRunIds, cleanupNeedsAttention, collectionStatusLabel, turntableBottleLabel } from '../experiment/guidedProgress'
+import { batchExport, batchRunIds, cleanupNeedsAttention, collectionStatusLabel, downloadBatch, turntableBottleLabel } from '../experiment/guidedProgress'
 import { guidedHistoryDraft, guidedHistoryGroups, hasGuidedAxes, microwaveModeLabel } from '../experiment/guidedHistory'
 const route=useRoute(),router=useRouter()
 const draftError=ref('')
@@ -147,10 +147,9 @@ function attentionLabel(batch:any){
  return batch.phase==='ready'?'预充就绪':'当前批次'
 }
 function openCurrent({source,batch}:Current){
- const query:Record<string,string>={resume:'1'}
- if(batch.request?.feed_order==='multi'){query.mode='flex';query.batch_id=batch.batch_id}
- else if(source==='test-automation'){query.mode='flex';query.timing='1';query.batch_id=batch.batch_id}
- else if(batch.request?.lanes)query.batch_id=batch.batch_id
+ const query:Record<string,string>={resume:'1',batch_id:batch.batch_id}
+ if(batch.request?.feed_order==='multi')query.mode='flex'
+ else if(source==='test-automation'){query.mode='flex';query.timing='1'}
  return router.push({path:'/experiment/batch',query})
 }
 function openHistory(id?:string){
@@ -288,12 +287,12 @@ async function load(){
 }
 async function exportAll(){
  if(!detail.value||exporting.value)return
+ const token=sequence
  exporting.value=true;detailError.value=''
  try{
-  const content=await batchExport(detail.value,url=>axios.get(url))
-  const url=URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:'application/json'}))
-  const link=document.createElement('a');link.href=url;link.download=`batch_${content.batch_id}.json`;link.click();URL.revokeObjectURL(url)
- }catch(e){detailError.value=(e as Error).message}finally{exporting.value=false}
+  const content=await batchExport(detail.value,(url,options)=>axios.get(url,options))
+  if(token===sequence)downloadBatch(content)
+ }catch(e){if(token===sequence)detailError.value=(e as Error).message}finally{exporting.value=false}
 }
 watch(()=>[route.query.view,route.query.batch_id,setup.value],()=>{if(setup.value)sequence++;else void load()},{flush:'sync'})
 onMounted(()=>{if(!setup.value)void load()})

@@ -249,29 +249,6 @@ class AIHeaterDevice(BaseDevice):
         """
         return self._protocol is not None and self._protocol.is_open
     
-    def _read_model_code(self) -> int:
-        """读取仪表型号特征字"""
-        try:
-            model_value, _ = self._protocol.read_parameter(ParameterCode.MODEL_CODE)
-            return int(model_value)
-        except Exception as e:
-            self._logger.warning(f"Failed to read model code: {e}")
-            return None
-    
-    def _detect_decimal_places(self) -> int:
-        """检测小数位数设置"""
-        try:
-            dpt, _ = self._protocol.read_parameter(ParameterCode.D_P)
-            dpt_int = int(dpt)
-            if 0 <= dpt_int <= 3:
-                return dpt_int
-            else:
-                self._logger.warning(f"Invalid D_P value: {dpt}, using config value")
-                return self._heater_config.decimal_places
-        except Exception as e:
-            self._logger.warning(f"Failed to detect decimal places: {e}")
-            return self._heater_config.decimal_places
-    
     def _read_model_code_with(self, protocol: AIBUSProtocol) -> int:
         """使用指定协议读取仪表型号特征字"""
         try:

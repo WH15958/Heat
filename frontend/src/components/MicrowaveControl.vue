@@ -54,7 +54,7 @@
           <MicrowaveHoldProgress :activity="hostProgram.activity" :temperature-display="temperatureDisplay.reading" />
         </details>
         <el-alert v-if="hostProgram.error || hostProgram.status_error" :title="hostProgram.error || hostProgram.status_error" type="error" :closable="false" />
-        <el-button v-if="hostProgram.recovery_required" type="warning" @click="$emit('recover', microwaveId)">现场确认停止后解除锁定</el-button>
+        <el-button v-if="hostProgram.recovery_required" type="warning" :disabled="!!hostProgram.status_error || !hostProgram.program_id" @click="$emit('recover', microwaveId)">现场确认停止后解除锁定</el-button>
       </div>
     <details class="device-details">
       <summary>设备详情与通信状态</summary>
@@ -219,7 +219,7 @@ const props = defineProps<{
   microwaveId: string
   microwave: MicrowaveDeviceState
   realtime: MicrowaveRealtimeData | null
-  hostProgram?: { state: string; current_stage?: number; total_stages?: number; phase?: string;
+  hostProgram?: { state: string; program_id?: string; current_stage?: number; total_stages?: number; phase?: string;
     recovery_required?: boolean; cleanup_pending?: boolean; status_error?: string; error?: string;
     activity?: InstanceType<typeof MicrowaveHoldProgress>['$props']['activity'] }
 }>()

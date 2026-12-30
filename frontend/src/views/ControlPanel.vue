@@ -103,7 +103,7 @@ import TurntableGroup from '../components/TurntableGroup.vue'
 import { turntableApi, type TurntableState } from '../api/turntables'
 import { createConnectionBatch, connectionBatchKey, type ConnectionTarget } from '../composables/connectionBatch'
 import { describeHeater, describeMicrowave, describePump, describeSyringe, describeTurntable, describeValve, deviceUnavailable, sampleCommunicationFailure, sampleConnected, summarizeConnections, summarizeStatuses, type DeviceStatus } from '../utils/deviceStatus'
-import { normalizeTubeSegmentLengths } from '../utils/pumpCalculations'
+import { calcFlowRate, needsDispenseVolume, needsRunTime, normalizeTubeSegmentLengths, type ChannelConfig } from '../utils/pumpCalculations'
 import { confirmationEpochKey, usePendingConfirmation } from '../composables/pendingConfirmation'
 import { createDemoRegistry, isOfflineDemo } from '../composables/demoDevices'
 
@@ -208,25 +208,6 @@ watch(wsConnected, online => {
     state.relay_energized = null
   }
 }, { flush: 'sync' })
-
-interface ChannelConfig {
-  flowRate: number
-  direction: string
-  mode: PumpMode
-  runTime: number
-  timeUnit: number
-  dispenseVolume: number
-  volumeUnit: number
-  repeatCount: number
-  intervalTime: number
-  intervalTimeUnit: number
-  tubeModel: number
-  maxFlowRate: number
-  flowUnit: number
-  tubeSegmentLengthsCm: Array<number | null>
-  starting: boolean
-  stopping: boolean
-}
 
 interface PumpDeviceState {
   connected: boolean
@@ -1012,7 +993,7 @@ async function startPumpChannel(pumpId: string, channel: number) {
     }
   }
 
-  const effectiveFlowRate = ch.mode === 'TIME_QUANTITY' ? calcFlowRate(ch) : ch.flowRate
+  const effectiveFlowRate = calcFlowRate(ch)
   const key = `${pumpId}:${channel}`
   const token = Symbol()
   pendingPumpStarts.set(key, token)
@@ -1366,9 +1347,18 @@ async function stopMicrowave(id: string) {
 async function recoverMicrowaveProgram(id: string) {
   if (blockDemoAction()) return
 
+  const programId = microwavePrograms[id]?.program_id
+  const stillPending = () => {
+    const current = microwavePrograms[id]
+    return current?.device_id === id && current.program_id === programId &&
+      current.recovery_required === true && !current.status_error
+  }
+  if (!programId || !stillPending()) return
   try {
-    if (!await confirmations.confirm(`recover-microwave:${id}`, () => ElMessageBox.confirm('请现场确认微波设备已经停止且功率、电流归零。解除锁定不会恢复或重放程序。', '人工恢复确认', { type: 'warning', confirmButtonText: '设备已停止，解除锁定' }))) return
-    await devicesApi.acknowledgeMicrowaveProgram(id)
+    if (!await confirmations.confirm(`recover-microwave:${id}`, () => ElMessageBox.confirm(
+      `设备 ${id} 的托管程序 ${programId}。请现场确认设备已停止且功率、电流归零。仅解除本程序的锁定，不会恢复或重放程序。`,
+      '人工恢复确认', { type: 'warning', confirmButtonText: '设备已停止，解除锁定' }), stillPending)) return
+    await devicesApi.acknowledgeMicrowaveProgram(id, programId)
     await refreshMicrowavePrograms()
   } catch (e: any) {
     if (e === 'cancel' || e === 'close') return
@@ -1407,31 +1397,6 @@ async function emergencyStop() {
     if (e === 'cancel' || e === 'close') return
     ElMessage.error(`紧急停止失败: ${e.response?.data?.detail || e.message || e}`)
   }
-}
-
-function needsRunTime(mode: PumpMode): boolean {
-  return mode === 'TIME_QUANTITY' || mode === 'TIME_SPEED'
-}
-
-function needsDispenseVolume(mode: PumpMode): boolean {
-  return mode === 'TIME_QUANTITY' || mode === 'QUANTITY_SPEED'
-}
-
-function calcFlowRate(ch: ChannelConfig): number {
-  if (ch.mode === 'TIME_QUANTITY' && ch.runTime > 0) {
-    const volumeMl = ch.volumeUnit === 0
-      ? ch.dispenseVolume / 1000
-      : ch.volumeUnit === 2
-        ? ch.dispenseVolume * 1000
-        : ch.dispenseVolume
-    const timeMinutes = ch.timeUnit === 0
-      ? ch.runTime / 60
-      : ch.timeUnit === 2
-        ? ch.runTime * 60
-        : ch.runTime
-    return volumeMl / timeMinutes
-  }
-  return ch.flowRate
 }
 </script>
 
